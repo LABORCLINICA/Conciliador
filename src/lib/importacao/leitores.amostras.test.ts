@@ -5,11 +5,12 @@
 import { describe, expect, it } from "vitest";
 import { lerGrade } from "./arquivo";
 import { lerConteudo } from "./leitores";
-import { lerAmostra, temAmostras } from "./amostrasReais";
+import { lerAmostra, temAmostras, temVendasHistorico } from "./amostrasReais";
+import { FILTRO_PADRAO, categoriaDoStatus, resumirOcorrencias } from "@/lib/conciliacao/ocorrencias";
 import { somarCentavos } from "@/lib/moeda";
 import type { Leitura } from "./tipos";
 
-async function ler(nome: "shift" | "vendas" | "recebiveis") {
+async function ler(nome: "shift" | "vendas" | "recebiveis" | "vendasHistorico") {
   const a = lerAmostra(nome);
   return lerConteudo(await lerGrade(a.nome, a.conteudo));
 }
@@ -75,5 +76,31 @@ describe.skipIf(!temAmostras)("amostras reais", () => {
     expect(new Set(l.registros.map((r) => r.chave)).size).toBe(126);
     // NSU com 5 dígitos (zero à esquerda perdido na exportação) é preservado como veio.
     expect(l.registros.filter((r) => r.nsu.length === 5)).toHaveLength(2);
+  });
+});
+
+describe.skipIf(!temVendasHistorico)("amostra real: exportação histórica de vendas Cielo de 19/11/2026", () => {
+  it("88 transações (totalizador conferido), 2 ocorrências na lista padrão, ambas Não aprovada", async () => {
+    const l = (await ler("vendasHistorico")) as Leitura<"cielo_vendas">;
+    expect(l.tipo).toBe("cielo_vendas");
+    expect(l.erros).toEqual([]);
+    expect(l.registros).toHaveLength(88);
+    expect(l.periodo).toEqual({ inicio: "2026-11-19", fim: "2026-11-19" });
+    expect(l.avisos.some((a) => a.includes("totalizador"))).toBe(false);
+    expect(somarCentavos(l.registros.map((r) => r.valor))).toBe(1_295_827);
+    expect(l.registros.filter((r) => r.modalidade === "pix")).toHaveLength(2);
+    const r = resumirOcorrencias(
+      l.registros.map((x) => ({ id: x.chave_transacao, estabelecimento: x.estabelecimento, status_venda: x.status_venda, fonte_vendas: true, valor: x.valor })),
+      { estabelecimento: "", status: FILTRO_PADRAO },
+    );
+    expect(r.doRelatorio).toHaveLength(88);
+    expect(r.lista).toHaveLength(2);
+    expect(r.lista.map((x) => [x.status_venda, categoriaDoStatus(x.status_venda)])).toEqual([
+      ["Não aprovada", "nao_aprovada"], ["Não aprovada", "nao_aprovada"],
+    ]);
+    expect(r.porStatus.map((c) => [c.status, c.quantidade])).toEqual([["Aprovada", 86], ["Não aprovada", 2]]);
+    // As 2 não aprovadas não contam como venda aprovada.
+    expect(r.vendasAprovadas.quantidade).toBe(86);
+    expect(r.vendasAprovadas.valor).toBe(1_295_827 - somarCentavos(r.lista.map((x) => x.valor)));
   });
 });

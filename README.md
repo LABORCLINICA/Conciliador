@@ -12,7 +12,7 @@ A base (entrada pelo HUB, guarda de acesso, leitura de planilhas, centavos) veio
 | Tela | Papel | Conteúdo |
 |---|---|---|
 | Importação | operador, admin | Vendas do Shift (.csv), Detalhado de vendas Cielo (.xlsx) e Recebíveis Cielo (.xlsx). Prévia com tipo, período, linhas válidas, erros e avisos antes de confirmar. Histórico de lotes. |
-| Conciliação de vendas | todos | Conciliadas, divergências, novos vínculos calculados, pendentes (vários candidatos), sem correspondência de cada lado e fora da conciliação. Confirmar, desfazer e vincular manualmente (com motivo). |
+| Conciliação de vendas | todos | Conciliadas, divergências, novos vínculos calculados, pendentes (vários candidatos), sem correspondência de cada lado e fora da conciliação. Confirmar, desfazer e vincular manualmente (com motivo). Visão **Ocorrências da Cielo** (só leitura): vendas com "Status da venda" diferente de Aprovada, contagem por status, filtros de período, estabelecimento e status, e o vínculo com o Shift. |
 | Recebimentos | todos | Lançamentos liquidados × previstos, bruto/taxa/líquido, ajustes sem venda (cessão), andamento por parcela e vínculo com o Shift. |
 | Baixa no ERP | todos | Vendas conciliadas com o status do recebimento (recebida, parcial, prevista), para a baixa manual no Shift. Exporta CSV. |
 | Estabelecimentos | todos (edição: operador, admin) | Vínculo EC Cielo (e máquina) → unidade do Shift. Só vínculo confirmado concilia. |

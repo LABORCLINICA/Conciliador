@@ -17,7 +17,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { gravarLeitura, type ClienteRpc } from "@/lib/importacao/gravacao";
 import { lerGrade } from "@/lib/importacao/arquivo";
 import { lerConteudo } from "@/lib/importacao/leitores";
-import { lerAmostra, temAmostras } from "@/lib/importacao/amostrasReais";
+import { lerAmostra, temAmostras, temVendasHistorico } from "@/lib/importacao/amostrasReais";
+import { FILTRO_PADRAO, resumirOcorrencias } from "@/lib/conciliacao/ocorrencias";
+import { paraCentavos } from "@/lib/moeda";
 import type { Leitura, LeituraQualquer, RegistroCieloVenda, RegistroRecebivel, RegistroShift } from "@/lib/importacao/tipos";
 import { conciliar } from "@/lib/conciliacao/motor";
 import { transacaoDaLinha, vendaShiftDaLinha, vinculoDaLinha, type LinhaEstabelecimento, type LinhaShift, type LinhaTransacao } from "@/lib/conciliacao/mapeamento";
@@ -365,7 +367,7 @@ describe("importação, conciliação e recebimento (sintético)", () => {
 });
 
 describe.skipIf(!temAmostras)("amostras reais no banco", () => {
-  async function leitura(nome: "shift" | "vendas" | "recebiveis"): Promise<LeituraQualquer> {
+  async function leitura(nome: "shift" | "vendas" | "recebiveis" | "vendasHistorico"): Promise<LeituraQualquer> {
     const a = lerAmostra(nome);
     return lerConteudo(await lerGrade(a.nome, a.conteudo));
   }
@@ -428,5 +430,41 @@ describe.skipIf(!temAmostras)("amostras reais no banco", () => {
     await gravarLeitura(c, await leitura("shift"), hash("real-shift-3"));
     await gravarLeitura(c, await leitura("recebiveis"), hash("real-rec-3"));
     expect((await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_v_baixa_erp WHERE estabelecimento = '3004441413'"))).toHaveLength(2);
+  });
+
+  it.skipIf(!temVendasHistorico)("vendas históricas de 19/11: importar e reimportar mantém os vínculos, não duplica ocorrências nem marca recebimentos", async () => {
+    const c = clienteComo(U.admin2);
+    const fotografia = async () => ({
+      transacoes: await contar("conc_cielo_transacoes"),
+      recebiveis: await contar("conc_cielo_recebiveis"),
+      vinculos: await consulta<{ id: string; shift_id: string; transacao_id: string; status: string }>(U.leitor,
+        "SELECT id, shift_id, transacao_id, status FROM financeiro.conc_vinculos ORDER BY id"),
+      liquidados: await consulta(U.leitor, "SELECT transacao_id, status_recebimento, parcelas_liquidadas FROM financeiro.conc_v_recebimento_transacao ORDER BY transacao_id"),
+    });
+    const antes = await fotografia();
+    expect(antes.vinculos.filter((v) => v.status === "conciliada").length).toBeGreaterThanOrEqual(2);
+
+    // 1ª importação: os 2 Pix já existiam (vieram dos recebíveis) e só ganham o status do relatório de vendas.
+    const hist = await leitura("vendasHistorico");
+    expect(await gravarLeitura(c, hist, hash("real-vendas-hist"))).toMatchObject({ status: "concluido", linhas_validas: 88, novos: 86, atualizados: 2 });
+    const depois1 = await fotografia();
+    expect(depois1.transacoes).toBe(antes.transacoes + 86);
+    expect(depois1.vinculos).toEqual(antes.vinculos);
+    expect(depois1.recebiveis).toBe(antes.recebiveis);
+    // 2ª importação do mesmo arquivo: nada novo, nada atualizado, nada muda.
+    expect(await gravarLeitura(c, hist, hash("real-vendas-hist-2"))).toMatchObject({ novos: 0, existentes: 88, atualizados: 0 });
+    const depois2 = await fotografia();
+    expect(depois2).toEqual(depois1);
+    // Os vínculos dos Pix seguem conciliados e recebidos.
+    expect(await consulta(U.leitor, "SELECT status_recebimento FROM financeiro.conc_v_baixa_erp WHERE estabelecimento = '3004441413'"))
+      .toEqual([{ status_recebimento: "recebida" }, { status_recebimento: "recebida" }]);
+
+    // Ocorrências pela mesma view e regra da tela: 2, ambas "Não aprovada", sem duplicar.
+    const linhas = await consulta<LinhaTransacao & { fonte_vendas: boolean; status_venda: string | null; valor: string; vinculo_id: string | null }>(U.leitor,
+      "SELECT * FROM financeiro.conc_v_transacoes WHERE data_venda = '2026-11-19' AND fonte_vendas");
+    expect(linhas).toHaveLength(88);
+    const r = resumirOcorrencias(linhas.map((t) => ({ ...t, valor: paraCentavos(t.valor) })), { estabelecimento: "", status: FILTRO_PADRAO });
+    expect(r.lista.map((t) => t.status_venda)).toEqual(["Não aprovada", "Não aprovada"]);
+    expect(r.lista.every((t) => t.vinculo_id === null)).toBe(true);
   });
 });

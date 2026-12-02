@@ -10,8 +10,10 @@ import { buscarEstabelecimentos, buscarShift, buscarTransacoes, rpc, type LinhaS
 import { conciliar } from "@/lib/conciliacao/motor";
 import { transacaoDaLinha, vendaShiftDaLinha, vinculoDaLinha } from "@/lib/conciliacao/mapeamento";
 import { formatarData } from "@/lib/datas";
+import { OcorrenciasCielo } from "./OcorrenciasCielo";
+import { categoriaDoStatus } from "@/lib/conciliacao/ocorrencias";
 
-type Aba = "conciliadas" | "divergentes" | "propostas" | "pendentes" | "sem_shift" | "sem_cielo" | "fora";
+type Aba = "conciliadas" | "divergentes" | "propostas" | "pendentes" | "sem_shift" | "sem_cielo" | "fora" | "ocorrencias";
 
 const MOTIVO_CIELO: Record<string, string> = {
   estabelecimento_sem_unidade: "Estabelecimento sem unidade confirmada",
@@ -69,6 +71,7 @@ export default function Vendas() {
       porShift, porTrans, resultado,
       conciliadas: shift.data.filter((s) => s.status_conciliacao === "conciliada"),
       divergentes: shift.data.filter((s) => s.status_conciliacao === "divergente"),
+      ocorrencias: trans.data.filter((t) => t.fonte_vendas && categoriaDoStatus(t.status_venda) !== "aprovada").length,
     };
   }, [shift.data, trans.data, est.data]);
 
@@ -103,7 +106,7 @@ export default function Vendas() {
       {erro && <Falha erro={erro} />}
       {dados && r && (
         <>
-          <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2">
+          <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-2">
             <Indicador titulo="Conciliadas" valor={dados.conciliadas.length} ativo={aba === "conciliadas"} onClick={() => setAba("conciliadas")} />
             <Indicador titulo="Divergências" valor={dados.divergentes.length} detalhe="gravadas, a conferir" ativo={aba === "divergentes"} onClick={() => setAba("divergentes")} />
             <Indicador titulo="Novos vínculos" valor={r.propostas.length} detalhe="calculados, não gravados" ativo={aba === "propostas"} onClick={() => setAba("propostas")} />
@@ -111,6 +114,7 @@ export default function Vendas() {
             <Indicador titulo="Shift sem par" valor={r.semCorrespondenciaShift.length} ativo={aba === "sem_shift"} onClick={() => setAba("sem_shift")} />
             <Indicador titulo="Cielo sem par" valor={r.semCorrespondenciaCielo.length} ativo={aba === "sem_cielo"} onClick={() => setAba("sem_cielo")} />
             <Indicador titulo="Fora da conciliação" valor={r.foraShift.length + r.foraCielo.length} detalhe="dinheiro, não aprovadas, sinalizadas" ativo={aba === "fora"} onClick={() => setAba("fora")} />
+            <Indicador titulo="Ocorrências da Cielo" valor={dados.ocorrencias} detalhe="status diferente de Aprovada" ativo={aba === "ocorrencias"} onClick={() => setAba("ocorrencias")} />
           </div>
 
           {mensagem && <p className="text-sm rounded-md border p-2" role="status">{mensagem}</p>}
@@ -204,6 +208,8 @@ export default function Vendas() {
                   <TableBody>{r.semCorrespondenciaCielo.map((x) => <TableRow key={x.id}><TableCell><DadosCielo t={dados.porTrans.get(x.id)!} /></TableCell><TableCell className="text-sm">{MOTIVO_CIELO[x.motivo]}</TableCell></TableRow>)}</TableBody>
                 </Table>
               )}
+
+              {aba === "ocorrencias" && trans.data && <OcorrenciasCielo transacoes={trans.data} porShift={dados.porShift} />}
 
               {aba === "fora" && (
                 <Table>

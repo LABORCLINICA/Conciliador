@@ -7,6 +7,7 @@ as leem da pasta `CONCILIADOR_AMOSTRAS` (ou de Downloads) e são pulados quando 
 |---|---|---|---|
 | Shift | `EXPORTACAODADOS_FYv1py1SH0 (1).csv` | CSV `;`, Windows-1252, 5 colunas | vendas de 19/11/2026 |
 | Vendas Cielo | `Vendas_cielo_hoje_detalhe-20261201-1-1-xlsx.xlsx` | "Detalhado de vendas Cielo", 1 aba, cabeçalho na linha 10, 28 colunas | vendas de 01/12/2026 (até 15:18) |
+| Vendas Cielo (histórico) | `Vendas_cielo_historico_detalhe-20261119-20261119-1-1-xlsx.xlsx` | "Detalhado de vendas Cielo" exportado pela consulta histórica, 47 colunas, filtro com todos os status | vendas de 19/11/2026 (dia inteiro, com Pix) |
 | Recebíveis Cielo | `Recebiveis_cielo_detalhe-20261119-20261119-1-1-xlsx.xlsx` | "Recebíveis Detalhado - Lançamentos", 1 aba, cabeçalho na linha 10, 61 colunas | pagamentos de 19/11/2026; vendas de origem de 19/02 a 19/11/2026 |
 
 ## O que cada arquivo traz
@@ -60,6 +61,25 @@ Os débitos pagos em 19/11 são de vendas de 18/11, e as parcelas são de vendas
 Os arquivos não têm campo comum entre unidade do Shift e EC da Cielo, e o banco não tem esse cadastro (`public.unidades` não guarda CNPJ nem EC). Por isso:
 - o vínculo é cadastrado na tela Estabelecimentos (EC, opcionalmente por máquina) e só concilia depois de **confirmado**;
 - o caso real dos 2 Pix indica EC 3004441413 → Eldorado II (CNPJ de destino …0003-18), mas isso é **hipótese**, usada apenas no ensaio.
+
+## Ocorrências da Cielo ("Status da venda")
+
+A exportação histórica de 19/11 lista no filtro os status possíveis: Aprovada, Cancelada parcial, Cancelada total,
+Contestada parcial, Contestada total, Desfeita, Em processamento, Não aprovada. O arquivo traz **88 transações**
+(R$ 12.958,27, igual ao totalizador): 86 Aprovada e **2 Não aprovada** (crédito parcelado 3x, taxa e líquido zerados,
+sem autorização, previsão de pagamento "01/01/1001"). Inclui os 2 Pix de 19/11, que são as mesmas transações dos recebíveis.
+
+Regra da visão (`src/lib/conciliacao/ocorrencias.ts`):
+- lista por padrão o que não é "Aprovada", só das transações vindas do relatório de vendas;
+- grupos: em processamento (ainda sem resultado) | não concluída (não aprovada, desfeita) | cancelamento | contestação |
+  **A verificar** (status vazio ou fora da lista, mostrando o texto original);
+- não contam como venda aprovada: não aprovada, desfeita, cancelada total, em processamento e a verificar. Cancelamento
+  e contestação parciais e contestação total contam (a venda foi aprovada) e seguem fora do vínculo automático;
+- parciais: status e valor bruto como vieram; o arquivo não informa o valor do ajuste e o app não o deduz. O banco guarda
+  do relatório de vendas só o valor bruto (taxa e líquido do relatório de vendas não são gravados);
+- a visão só lê: não grava vínculo nem recebimento. Reimportar atualiza o status sem mexer em vínculos.
+
+Só "Aprovada" e "Não aprovada" foram observados em dados reais; os demais status foram testados com dados sintéticos.
 
 ## Cancelamentos e chargebacks
 

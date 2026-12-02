@@ -11,6 +11,8 @@ export const AMOSTRAS = {
   shift: "EXPORTACAODADOS_FYv1py1SH0 (1).csv",
   vendas: "Vendas_cielo_hoje_detalhe-20261201-1-1-xlsx.xlsx",
   recebiveis: "Recebiveis_cielo_detalhe-20261119-20261119-1-1-xlsx.xlsx",
+  /** Exportação histórica do Detalhado de vendas, 19/11/2026, com todos os status e Pix. */
+  vendasHistorico: "Vendas_cielo_historico_detalhe-20261119-20261119-1-1-xlsx.xlsx",
 } as const;
 
 const PASTA = process.env.CONCILIADOR_AMOSTRAS ?? join(homedir(), "Downloads");
@@ -28,3 +30,4 @@ export function lerAmostra(nome: keyof typeof AMOSTRAS): { nome: string; conteud
 }
 
 export const temAmostras = Boolean(caminhoAmostra("shift") && caminhoAmostra("vendas") && caminhoAmostra("recebiveis"));
+export const temVendasHistorico = Boolean(caminhoAmostra("vendasHistorico"));
