@@ -1,0 +1,30 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+coverage
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+
+# Variáveis de ambiente (nunca versionar chaves)
+.env
+.env*
+!.env.example
+
+# Vercel
+.vercel/
+
+# Claude Code (configuração local da máquina)
+.claude/settings.local.json
+
+# Supabase CLI
+supabase/.temp/

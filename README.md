@@ -1,0 +1,68 @@
+# Conciliador
+
+App da Laborclínica para conciliar as vendas do Shift com a Cielo e acompanhar os recebimentos.
+Abre pelo cartão **Conciliador** em **Meus Aplicativos** do HUB e usa o mesmo projeto Supabase
+(`kpviqtmujnslcybglcym`), no schema `financeiro`, com objetos de prefixo `conc_`.
+
+Stack: React 18 + TypeScript + Vite, Supabase JS, TanStack Query, shadcn/ui + Tailwind, Vitest, PGlite (ensaio do banco).
+A base (entrada pelo HUB, guarda de acesso, leitura de planilhas, centavos) veio do Fluxo de Caixa.
+
+## O que faz (primeira versão)
+
+| Tela | Papel | Conteúdo |
+|---|---|---|
+| Importação | operador, admin | Vendas do Shift (.csv), Detalhado de vendas Cielo (.xlsx) e Recebíveis Cielo (.xlsx). Prévia com tipo, período, linhas válidas, erros e avisos antes de confirmar. Histórico de lotes. |
+| Conciliação de vendas | todos | Conciliadas, divergências, novos vínculos calculados, pendentes (vários candidatos), sem correspondência de cada lado e fora da conciliação. Confirmar, desfazer e vincular manualmente (com motivo). |
+| Recebimentos | todos | Lançamentos liquidados × previstos, bruto/taxa/líquido, ajustes sem venda (cessão), andamento por parcela e vínculo com o Shift. |
+| Baixa no ERP | todos | Vendas conciliadas com o status do recebimento (recebida, parcial, prevista), para a baixa manual no Shift. Exporta CSV. |
+| Estabelecimentos | todos (edição: operador, admin) | Vínculo EC Cielo (e máquina) → unidade do Shift. Só vínculo confirmado concilia. |
+
+Regras e decisões: [docs/AMOSTRAS.md](docs/AMOSTRAS.md). Coleta por API e EDI ficam para depois.
+
+## Rodar
+
+```bash
+npm ci
+cp .env.example .env.local   # VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY (anon), VITE_HUB_URL
+npm run dev                  # http://localhost:8080
+```
+
+Sem tela de login: a sessão vem do HUB (`?access_token=…&refresh_token=…`). Para testar local, abra
+`http://localhost:8080/?access_token=…&refresh_token=…` com tokens de uma sessão válida do HUB.
+
+## Testar
+
+```bash
+npm run typecheck
+npm run lint
+npm test          # inclui o ensaio do banco em PGlite (src/banco/ensaio.test.ts)
+npm run build
+```
+
+- Testes com as **amostras reais** rodam só se os arquivos estiverem em `CONCILIADOR_AMOSTRAS` (ou em Downloads);
+  caso contrário são pulados. As amostras nunca entram no repositório.
+- `src/banco/ensaio.test.ts` aplica `supabase/ensaio/base.sql`, a migration e o registro do cartão num Postgres
+  em memória e confere papéis, RLS, importação, reimportação, vínculos e recebimento parcelado.
+
+## Banco
+
+- Migration: `supabase/migrations/20261202150000_conciliador_base.sql` (bloco ROLLBACK no cabeçalho).
+- Cartão e papéis no HUB: `supabase/sql/registro_hub_conciliador.sql` (idempotente; nasce inativo).
+- Aplicação e publicação: [docs/PUBLICACAO.md](docs/PUBLICACAO.md).
+
+## Estrutura
+
+```
+src/
+  main.tsx, App.tsx, Rotas.tsx     entrada pelo HUB, guarda de acesso, rotas
+  hooks/useAcesso.ts               papéis via financeiro.conc_meus_papeis()
+  lib/importacao/                  leitura de .csv/.xlsx, leitores dos 3 leiautes, gravação em blocos
+  lib/dominio/normalizacao.ts      bandeira, modalidade, NSU, eventos
+  lib/conciliacao/motor.ts         regra de vínculo Shift × Cielo
+  pages/                           Vendas, Recebimentos, Baixa, Importacao, Estabelecimentos
+  banco/ensaio.test.ts             ensaio do banco em PGlite
+supabase/
+  migrations/                      estrutura conc_* (schema financeiro)
+  sql/registro_hub_conciliador.sql cartão, papéis e administradores
+  ensaio/base.sql                  esqueleto do projeto para o ensaio
+```
