@@ -2,11 +2,17 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Carregando, Falha, FiltroPeriodo, Indicador, Pagina, Situacao } from "@/components/comum";
 import { brl, periodoPadrao } from "@/lib/formato";
 import { supabase } from "@/integrations/supabase/client";
 import { buscarTudo, type Periodo } from "@/lib/consultas";
-import { formatarBRL, paraCentavos, somarCentavos } from "@/lib/moeda";
+import { formatarBRL } from "@/lib/moeda";
+import {
+  FILTROS_VAZIOS, estabelecimentosDoPeriodo, filtrarRecebimentos, type CampoValor, type FiltrosRecebimento, type SelecaoCard,
+} from "@/lib/recebimentos/filtros";
 import { formatarData } from "@/lib/datas";
 
 interface Recebivel {
@@ -43,16 +49,20 @@ interface Andamento {
   status_recebimento: string;
 }
 
-type Filtro = "todos" | "liquidado" | "previsto" | "ajuste";
-
 function vinculoDe(r: Recebivel) {
   const v = r.conc_cielo_transacoes?.conc_vinculos;
   return Array.isArray(v) ? v[0] ?? null : v ?? null;
 }
 
 export default function Recebimentos() {
-  const [periodo, setPeriodo] = useState<Periodo>(periodoPadrao());
-  const [filtro, setFiltro] = useState<Filtro>("todos");
+  const [periodoInicial] = useState<Periodo>(() => periodoPadrao());
+  const [periodo, setPeriodo] = useState<Periodo>(periodoInicial);
+  const [filtro, setFiltro] = useState<SelecaoCard>("todos");
+  const [filtros, setFiltros] = useState<FiltrosRecebimento>(FILTROS_VAZIOS);
+  // Muda a cada "Limpar filtros" para o FiltroPeriodo descartar datas digitadas e não aplicadas.
+  const [limpezas, setLimpezas] = useState(0);
+  const mudar = (p: Partial<FiltrosRecebimento>) => setFiltros((f) => ({ ...f, ...p }));
+  const limpar = () => { setPeriodo(periodoInicial); setFiltros(FILTROS_VAZIOS); setFiltro("todos"); setLimpezas((n) => n + 1); };
 
   const rec = useQuery({
     queryKey: ["recebiveis", periodo],
@@ -81,28 +91,53 @@ export default function Recebimentos() {
     },
   });
 
-  const linhas = rec.data ?? [];
-  const soma = (rs: Recebivel[], campo: "bruto" | "taxa" | "liquido") => somarCentavos(rs.map((r) => paraCentavos(r[campo])));
-  const liq = linhas.filter((r) => r.situacao === "liquidado" && !r.eh_ajuste);
-  const prev = linhas.filter((r) => r.situacao === "previsto");
-  const aj = linhas.filter((r) => r.eh_ajuste);
-  const visiveis = linhas.filter((r) => filtro === "todos" || (filtro === "ajuste" ? r.eh_ajuste : r.situacao === filtro && !r.eh_ajuste));
+  const linhas = useMemo(() => rec.data ?? [], [rec.data]);
+  const ecs = useMemo(() => estabelecimentosDoPeriodo(linhas), [linhas]);
+  const { tabela: visiveis, cards, erros } = useMemo(() => filtrarRecebimentos(linhas, filtros, filtro), [linhas, filtros, filtro]);
+  const { liquidado: liq, previsto: prev, ajuste: aj, todos } = cards;
+  const comFiltro = Boolean(filtros.ec || filtros.nsu.trim() || filtros.valor.trim());
 
   return (
     <Pagina
       titulo="Recebimentos"
       descricao='Lançamentos dos recebíveis Cielo. Só o status "Pago" comprova a liquidação; os demais ficam como previstos. O andamento de cada venda considera todas as parcelas: recebida só com todas liquidadas.'
-      acoes={<FiltroPeriodo valor={periodo} onChange={setPeriodo} rotulo="Pagamento (ou previsão)" />}
     >
+      <div className="flex flex-wrap items-end gap-3 rounded-lg border p-3" role="search" aria-label="Filtros de recebimentos">
+        <FiltroPeriodo key={`${periodo.de}|${periodo.ate}|${limpezas}`} valor={periodo} onChange={setPeriodo} rotulo="Pagamento (ou previsão)" />
+        <div className="grid gap-1">
+          <Label htmlFor="rec-ec">EC</Label>
+          <select id="rec-ec" className="h-10 rounded-md border bg-background px-3 text-sm" value={filtros.ec} onChange={(e) => mudar({ ec: e.target.value })}>
+            <option value="">Todos</option>
+            {ecs.map((ec) => <option key={ec} value={ec}>{ec}</option>)}
+            {filtros.ec && !ecs.includes(filtros.ec) && <option value={filtros.ec}>{filtros.ec}</option>}
+          </select>
+        </div>
+        <div className="grid gap-1">
+          <Label htmlFor="rec-nsu">NSU</Label>
+          <Input id="rec-nsu" inputMode="numeric" className="w-32" value={filtros.nsu} onChange={(e) => mudar({ nsu: e.target.value })} aria-invalid={Boolean(erros.nsu)} />
+        </div>
+        <div className="grid gap-1">
+          <Label htmlFor="rec-campo">Valor</Label>
+          <div className="flex gap-1">
+            <select id="rec-campo" aria-label="Tipo de valor" className="h-10 rounded-md border bg-background px-2 text-sm" value={filtros.campoValor} onChange={(e) => mudar({ campoValor: e.target.value as CampoValor })}>
+              <option value="bruto">Bruto</option>
+              <option value="liquido">Líquido</option>
+            </select>
+            <Input id="rec-valor" aria-label="Valor em reais" placeholder="614,00" inputMode="decimal" className="w-32" value={filtros.valor} onChange={(e) => mudar({ valor: e.target.value })} aria-invalid={Boolean(erros.valor)} />
+          </div>
+        </div>
+        <Button type="button" variant="outline" onClick={limpar}>Limpar filtros</Button>
+        {(erros.nsu || erros.valor) && <p className="w-full text-sm text-destructive" role="alert">{[erros.nsu, erros.valor].filter(Boolean).join(" ")}</p>}
+      </div>
       {rec.isLoading && <Carregando />}
       {rec.error && <Falha erro={rec.error} />}
       {rec.data && (
         <>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-            <Indicador titulo="Liquidado (líquido)" valor={formatarBRL(soma(liq, "liquido"))} detalhe={`bruto ${formatarBRL(soma(liq, "bruto"))} · taxa ${formatarBRL(soma(liq, "taxa"))} · ${liq.length} lanç.`} ativo={filtro === "liquidado"} onClick={() => setFiltro("liquidado")} />
-            <Indicador titulo="Previsto (bruto)" valor={formatarBRL(soma(prev, "bruto"))} detalhe={`${prev.length} lançamento(s)`} ativo={filtro === "previsto"} onClick={() => setFiltro("previsto")} />
-            <Indicador titulo="Ajustes sem venda" valor={formatarBRL(soma(aj, "liquido"))} detalhe={`${aj.length} lançamento(s), ex.: valor cedido em negociação`} ativo={filtro === "ajuste"} onClick={() => setFiltro("ajuste")} />
-            <Indicador titulo="Todos" valor={linhas.length} detalhe={`líquido total ${formatarBRL(soma(linhas, "liquido"))}`} ativo={filtro === "todos"} onClick={() => setFiltro("todos")} />
+            <Indicador titulo="Liquidado (líquido)" valor={formatarBRL(liq.liquido)} detalhe={`bruto ${formatarBRL(liq.bruto)} · taxa ${formatarBRL(liq.taxa)} · ${liq.quantidade} lanç.`} ativo={filtro === "liquidado"} onClick={() => setFiltro("liquidado")} />
+            <Indicador titulo="Previsto (bruto)" valor={formatarBRL(prev.bruto)} detalhe={`${prev.quantidade} lançamento(s)`} ativo={filtro === "previsto"} onClick={() => setFiltro("previsto")} />
+            <Indicador titulo="Ajustes sem venda" valor={formatarBRL(aj.liquido)} detalhe={`${aj.quantidade} lançamento(s), ex.: valor cedido em negociação`} ativo={filtro === "ajuste"} onClick={() => setFiltro("ajuste")} />
+            <Indicador titulo="Todos" valor={todos.quantidade} detalhe={`líquido total ${formatarBRL(todos.liquido)}`} ativo={filtro === "todos"} onClick={() => setFiltro("todos")} />
           </div>
           <Card>
             <CardHeader><CardTitle className="text-base">Lançamentos</CardTitle><CardDescription>Vínculo com o Shift pela venda Cielo conciliada.</CardDescription></CardHeader>
@@ -131,7 +166,7 @@ export default function Recebimentos() {
                       </TableRow>
                     );
                   })}
-                  {visiveis.length === 0 && <TableRow><TableCell colSpan={10} className="text-muted-foreground">Nenhum lançamento no período.</TableCell></TableRow>}
+                  {visiveis.length === 0 && <TableRow><TableCell colSpan={10} className="text-muted-foreground">{comFiltro ? "Nenhum lançamento com esses filtros." : "Nenhum lançamento no período."}</TableCell></TableRow>}
                 </TableBody>
               </Table>
             </CardContent>

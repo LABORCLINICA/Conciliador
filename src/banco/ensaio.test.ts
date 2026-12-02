@@ -19,6 +19,7 @@ import { lerGrade } from "@/lib/importacao/arquivo";
 import { lerConteudo } from "@/lib/importacao/leitores";
 import { lerAmostra, temAmostras, temVendasHistorico } from "@/lib/importacao/amostrasReais";
 import { FILTRO_PADRAO, resumirOcorrencias } from "@/lib/conciliacao/ocorrencias";
+import { FILTROS_VAZIOS, filtrarRecebimentos, type LancamentoFiltravel } from "@/lib/recebimentos/filtros";
 import { paraCentavos } from "@/lib/moeda";
 import type { Leitura, LeituraQualquer, RegistroCieloVenda, RegistroRecebivel, RegistroShift } from "@/lib/importacao/tipos";
 import { conciliar } from "@/lib/conciliacao/motor";
@@ -466,5 +467,38 @@ describe.skipIf(!temAmostras)("amostras reais no banco", () => {
     const r = resumirOcorrencias(linhas.map((t) => ({ ...t, valor: paraCentavos(t.valor) })), { estabelecimento: "", status: FILTRO_PADRAO });
     expect(r.lista.map((t) => t.status_venda)).toEqual(["Não aprovada", "Não aprovada"]);
     expect(r.lista.every((t) => t.vinculo_id === null)).toBe(true);
+  });
+
+  it("tela Recebimentos, 19/11 real: EC 3004441413 + NSU 276664 acham o mesmo lançamento por bruto 614,00 ou líquido 605,16", async () => {
+    // Mesma condição de período da tela (pagamento, ou previsão quando ainda não pago), datas inclusivas.
+    const de = "2026-11-19", ate = "2026-11-19";
+    const banco = await consulta<LancamentoFiltravel & { id: string }>(U.leitor,
+      `SELECT id, estabelecimento, nsu, bruto, taxa, liquido, situacao, eh_ajuste FROM financeiro.conc_cielo_recebiveis
+       WHERE (data_pagamento BETWEEN $1 AND $2) OR (data_pagamento IS NULL AND data_prevista BETWEEN $1 AND $2)`, [de, ate]);
+    // PostgREST entrega numeric como número JSON; o PGlite, como texto. Os dois caminhos dão o mesmo resultado.
+    for (const linhas of [banco, banco.map((r) => ({ ...r, bruto: Number(r.bruto), taxa: Number(r.taxa), liquido: Number(r.liquido) }))]) {
+      const semFiltro = filtrarRecebimentos(linhas, FILTROS_VAZIOS, "todos");
+      expect(semFiltro.cards.todos).toEqual({ quantidade: 126, bruto: 710_211, taxa: -21_603, liquido: 688_608 });
+      expect(semFiltro.cards.liquidado.quantidade).toBe(111);
+      expect(semFiltro.cards.previsto.quantidade).toBe(0);
+      expect(semFiltro.cards.ajuste).toMatchObject({ quantidade: 15, liquido: -511_376 });
+
+      const base = { ...FILTROS_VAZIOS, ec: "3004441413", nsu: "276664" };
+      const porBruto = filtrarRecebimentos(linhas, { ...base, valor: "614,00" }, "todos");
+      const porLiquido = filtrarRecebimentos(linhas, { ...base, campoValor: "liquido", valor: "605,16" }, "todos");
+      expect(porBruto.tabela).toHaveLength(1);
+      expect(porLiquido.tabela.map((r) => r.id)).toEqual(porBruto.tabela.map((r) => r.id));
+      expect(porBruto.tabela[0]).toMatchObject({ estabelecimento: "3004441413", nsu: "276664", situacao: "liquidado", eh_ajuste: false });
+      // Cards pelo recorte: só o liquidado; com outro card selecionado a tabela esvazia e os totais ficam.
+      expect(porBruto.cards.liquidado).toEqual({ quantidade: 1, bruto: 61_400, taxa: -884, liquido: 60_516 });
+      const noAjuste = filtrarRecebimentos(linhas, { ...base, valor: "614,00" }, "ajuste");
+      expect(noAjuste.tabela).toEqual([]);
+      expect(noAjuste.cards).toEqual(porBruto.cards);
+      // Sem resultado: líquido 614,00, ou bruto 605,16.
+      expect(filtrarRecebimentos(linhas, { ...base, campoValor: "liquido", valor: "614,00" }, "todos").tabela).toEqual([]);
+      expect(filtrarRecebimentos(linhas, { ...base, valor: "605,16" }, "todos").cards.todos.quantidade).toBe(0);
+      // O filtro de EC usa o código do lançamento, independente do cadastro EC → unidade (EC sem vínculo: teste sintético).
+      expect(filtrarRecebimentos(linhas, { ...FILTROS_VAZIOS, ec: "3004441413" }, "todos").cards.todos.quantidade).toBe(6);
+    }
   });
 });
