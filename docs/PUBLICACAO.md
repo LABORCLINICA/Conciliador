@@ -9,9 +9,12 @@ que tem o projeto vinculado. Nunca use `db push`: o ledger tem migrations penden
 |---|---|---|
 | Migration `20261202150000_conciliador_base.sql` | **aplicada** | 34 objetos `conc_*` no schema `financeiro` (8 tabelas, 15 funções, 6 views, 8 policies). Ledger: 468 → 469 versões. |
 | Registro no HUB (`supabase/sql/registro_hub_conciliador.sql`) | **aplicado** | card `conciliador` com `ativo=false` e `url=''`; papéis leitor, operador e admin; 2 administradores |
-| Repositório `LABORCLINICA/Conciliador` | **pendente** | `git ls-remote` devolve "Repository not found". Commit local pronto. |
+| Repositório `LABORCLINICA/Conciliador` | **pendente** | 02/12: `git ls-remote` devolve "Repository not found", e a conta lê FINANCEIRO, Fluxo-Caixa, Gestao-Contratos e HUB, então o repositório não existe. A criação pela API com a credencial do Git foi bloqueada duas vezes pela ferramenta de segurança do agente. `main` local pronta, sem credenciais nem identificadores reais. |
 | Projeto na Vercel | **pendente** | depende do repositório |
 | Ativação do card | **pendente** | depende da URL |
+
+Conferência só de leitura em 02/12: card `ativo=false`, `url` vazia, 3 papéis, 2 concessões; `conc_estabelecimentos` e `conc_lotes` vazios
+(o vínculo EC 3004441413 → Eldorado II **não** foi cadastrado).
 
 Verificação em produção, dentro de transação desfeita (ROLLBACK):
 - Com o card ativado na simulação, `get_user_access` mostra "Conciliador (admin)" para o admin e nada para um usuário sem papel.

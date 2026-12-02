@@ -71,6 +71,18 @@ Só "Pago" foi observado. Regra: status "Pago" com data de pagamento = **liquida
 
 ## Recorte real que falta para homologar
 
-1. **Shift, Vendas Cielo (com "Visualizar vendas Pix: Sim") e Recebíveis do mesmo dia D**, exportados do dia inteiro (o relatório de vendas de 01/12 parou às 15:18).
-2. **Recebíveis com data de pagamento de D a D+31** (e, se possível, a agenda futura com status diferente de "Pago"), para ver débito em D+1, crédito à vista em D+30 e a 1ª parcela do parcelado.
-3. A confirmação, pelo financeiro, de qual unidade do Shift usa cada EC (e máquina, se um EC atender a mais de uma unidade).
+A homologação com dados reais é um resultado separado da publicação: o app pode estar no ar sem ela.
+
+1. **Shift e Vendas Cielo da mesma data de venda D**, do dia inteiro, com o filtro "Visualizar vendas Pix: **Sim**"
+   (o relatório de vendas de 01/12 parou às 15:18 e veio sem Pix).
+2. **Recebíveis que cubram a liquidação dessas vendas.** Recorte inicial: data de pagamento de D a D+31, que cobre
+   débito (D+1), Pix e crédito à vista (D+30) e a 1ª parcela do parcelado. Se possível, incluir a agenda futura
+   (status diferente de "Pago").
+3. **Parcelas com liquidação posterior a D+31:** do 2º pagamento em diante, as parcelas caem depois do recorte e a
+   venda fica "parcial" até que os recebíveis seguintes sejam importados. A tela Recebimentos mostra quantas parcelas
+   foram liquidadas e a próxima previsão; essas vendas são a lista para acompanhar nos meses seguintes.
+4. **De-para confirmado pelo Financeiro** entre cada estabelecimento Cielo (EC, e máquina se um EC atender a mais de
+   uma unidade) e a unidade do Shift.
+
+**Pendente de confirmação:** EC 3004441413 → Unidade Eldorado II. É só hipótese (usada nos testes); em produção
+o vínculo não foi cadastrado e nada concilia por ele até o Financeiro confirmar.
