@@ -24,6 +24,8 @@ import { FILTROS_VAZIOS, filtrarRecebimentos, type LancamentoFiltravel } from "@
 import { paraCentavos } from "@/lib/moeda";
 import type { Leitura, LeituraQualquer, RegistroCieloVenda, RegistroRecebivel, RegistroShift } from "@/lib/importacao/tipos";
 import { conciliar } from "@/lib/conciliacao/motor";
+import { correcoesParaShift } from "@/lib/conciliacao/correcoesShift";
+import type { LinhaShiftView, LinhaTransacaoView } from "@/lib/consultas";
 import { transacaoDaLinha, vendaShiftDaLinha, vinculoDaLinha, type LinhaEstabelecimento, type LinhaShift, type LinhaTransacao } from "@/lib/conciliacao/mapeamento";
 
 const RAIZ = join(__dirname, "..", "..");
@@ -113,6 +115,19 @@ async function conciliarNoBanco(uid: string) {
   });
   if (error) throw new Error(error.message);
   return { resultado: r, gravacao: data as { gravados: number; ignorados: number } };
+}
+
+/** "Exportar correções para o Shift" sobre as views, como a tela: período por data da venda; transação fora dele, por id. */
+async function correcoesDoBanco(uid: string, de: string, ate: string) {
+  // PGlite devolve date como Date; o PostgREST, como texto "aaaa-mm-dd" (o que o app recebe).
+  const comoApi = <T extends { data_venda: unknown }>(r: T): T =>
+    ({ ...r, data_venda: r.data_venda instanceof Date ? r.data_venda.toISOString().slice(0, 10) : r.data_venda });
+  const shift = (await consulta<LinhaShiftView>(uid, "SELECT * FROM financeiro.conc_v_shift WHERE data_venda BETWEEN $1 AND $2", [de, ate])).map(comoApi);
+  const trans = (await consulta<LinhaTransacaoView>(uid, "SELECT * FROM financeiro.conc_v_transacoes WHERE data_venda BETWEEN $1 AND $2", [de, ate])).map(comoApi);
+  const porId = new Map(trans.map((t) => [t.id, t]));
+  const faltam = [...new Set(shift.filter((x) => x.transacao_id && !porId.has(x.transacao_id)).map((x) => x.transacao_id!))];
+  if (faltam.length) for (const t of await consulta<LinhaTransacaoView>(uid, "SELECT * FROM financeiro.conc_v_transacoes WHERE id = ANY ($1::uuid[])", [faltam])) porId.set(t.id, comoApi(t));
+  return correcoesParaShift(shift, porId);
 }
 
 beforeAll(async () => {
@@ -656,6 +671,23 @@ describe("vínculo manual de várias linhas com uma venda Cielo (sintético)", (
       { os: "960-2", grupo_ordem: 2, grupo_linhas: 2, bruto_liquidado: null, valor_cielo: "116.00" },
     ]);
   });
+  it("Exportar correções para o Shift: bandeira divergente entra antes e depois de confirmar; grupo só com R$ 0,50 fica fora", async () => {
+    const vinculosAntes = await consulta(U.leitor, "SELECT id, status FROM financeiro.conc_vinculos ORDER BY id");
+    const antes = await correcoesDoBanco(U.leitor, "2026-12-05", "2026-12-06");
+    expect(antes.linhas.map((l) => [l.os, l.valor, l.campos, l.situacao])).toEqual([
+      ["920-1", 3000, "bandeira: Shift MASTERCARD → Cielo VISA", "Divergência a conferir"],
+      ["920-2", 2000, "bandeira: Shift MASTERCARD → Cielo VISA", "Divergência a conferir"],
+    ]);
+    expect(antes.linhas[0]).toMatchObject({ doc_ted: "900020", estabelecimento: "1000000002", nsu: "700020", autorizacao: "900020" });
+    // Somente leitura: nada mudou.
+    expect(await consulta(U.leitor, "SELECT id, status FROM financeiro.conc_vinculos ORDER BY id")).toEqual(vinculosAntes);
+    // Confirmada a divergência (grupo inteiro), as linhas continuam na planilha: o Shift ainda precisa ser corrigido.
+    const vid = (await consulta<{ id: string }>(U.operador, "SELECT vinculo_id AS id FROM financeiro.conc_v_shift WHERE os = '920-1'"))[0].id;
+    expect((await clienteComo(U.operador).rpc("conc_confirmar_vinculo", { p_id: vid })).error).toBeNull();
+    const depois = await correcoesDoBanco(U.leitor, "2026-12-05", "2026-12-06");
+    expect(depois.linhas.map((l) => [l.os, l.situacao])).toEqual([["920-1", "Divergência confirmada (conciliada)"], ["920-2", "Divergência confirmada (conciliada)"]]);
+    expect(depois.linhas.some((l) => l.os.startsWith("960-"))).toBe(false);
+  });
 });
 
 describe.skipIf(!temAmostras)("amostras reais no banco", () => {
@@ -852,6 +884,21 @@ describe.skipIf(!temAmostras)("amostras reais no banco", () => {
       expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_estabelecimentos WHERE estabelecimento = $1", [ec])).toEqual([]);
     }
 
+    // Exportar correções (19/11 real): as 2 divergências de forma (Visa débito → crédito à vista; Visa → Mastercard 3x),
+    // antes e depois de confirmar.
+    const corr = await correcoesDoBanco(U.leitor, "2026-11-19", "2026-11-19");
+    console.log("CORRECOES", JSON.stringify(corr.linhas.map((l) => [l.forma_shift, l.forma_cielo, l.campos, l.situacao])));
+    expect(corr.linhas.map((l) => [l.campos, l.forma_cielo]).sort()).toEqual([
+      ["bandeira: Shift VISA → Cielo MASTERCARD", "Crédito parcelado loja · MASTERCARD · 3x"],
+      ["modalidade: Shift débito → Cielo crédito", "Crédito à vista · VISA"],
+    ]);
+    for (const l of corr.linhas) {
+      const vid = (await consulta<{ id: string }>(U.admin2, "SELECT vinculo_id AS id FROM financeiro.conc_v_shift WHERE id = $1", [l.shift_id]))[0].id;
+      expect((await c.rpc("conc_confirmar_vinculo", { p_id: vid })).error).toBeNull();
+    }
+    expect((await correcoesDoBanco(U.leitor, "2026-11-19", "2026-11-19")).linhas.map((l) => [l.shift_id, l.situacao]))
+      .toEqual(corr.linhas.map((l) => [l.shift_id, "Divergência confirmada (conciliada)"]));
+
     // Caso manual real, sem versionar identificadores: CONCILIADOR_CASO_MANUAL="data|O.S. já vinculada|O.S. a incluir|autorização".
     const manualReal = process.env.CONCILIADOR_CASO_MANUAL?.split("|");
     if (manualReal) {
@@ -870,6 +917,9 @@ describe.skipIf(!temAmostras)("amostras reais no banco", () => {
       expect(grupo[0].diferencas[0]).toMatch(/diferença de R\$ 0,50 a menor na Cielo/);
       expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_v_transacoes WHERE id = $1", [tId])).toHaveLength(1);
       expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_v_baixa_erp WHERE transacao_id = $1", [tId])).toEqual([]);
+      // Grupo só com diferença de valor: fora da exportação de correções.
+      const ids = new Set(grupo.map((g) => g.os));
+      expect((await correcoesDoBanco(U.leitor, data, data)).linhas.some((l) => ids.has(l.os))).toBe(false);
     }
 
     // Baixa no ERP: a soma da liquidação por linha do Shift é a das transações (nada replicado).

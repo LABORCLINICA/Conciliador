@@ -37,6 +37,7 @@ vi.mock("@/lib/consultas", () => ({
   buscarEstabelecimentos: async (): Promise<LinhaEstabelecimentoCadastro[]> => [
     { id: "e1", estabelecimento: "1000000001", maquina: "", unidade_shift: UNI, confirmado: true, observacao: null, atualizado_em: "2026-12-02T12:00:00Z" },
   ],
+  buscarTransacoesPorIds: async () => [],
   rpc: (...a: unknown[]) => rpc(...(a as [])),
 }));
 
@@ -56,5 +57,13 @@ describe("tela de conciliação de vendas", () => {
 
     await userEvent.click(screen.getByRole("button", { name: /Pendentes/ }));
     expect(screen.getAllByRole("button", { name: "Vincular" })).toHaveLength(4);
+  });
+
+  it("Exportar correções para o Shift: só leitura; sem vínculo gravado com forma divergente, avisa e não grava nada", async () => {
+    rpc.mockClear();
+    render(<QueryClientProvider client={new QueryClient()}><Vendas /></QueryClientProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: "Exportar correções para o Shift" }));
+    expect(await screen.findByText("Nenhuma correção de modalidade, bandeira ou parcelas no período.")).toBeInTheDocument();
+    expect(rpc).not.toHaveBeenCalled();
   });
 });

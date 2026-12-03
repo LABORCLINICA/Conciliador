@@ -136,16 +136,32 @@ export function transacaoConciliavel(t: TransacaoCielo): boolean {
   return MODALIDADES_CONCILIAVEIS.includes(t.modalidade);
 }
 
-function diferencas(s: VendaShift, t: TransacaoCielo): string[] {
-  const d: string[] = [];
-  if (s.modalidade !== t.modalidade) d.push(`modalidade: Shift ${NOME_MODALIDADE[s.modalidade]} × Cielo ${NOME_MODALIDADE[t.modalidade]}`);
+/** Campo da forma de pagamento que difere entre a linha do Shift e a transação Cielo. */
+export interface DiferencaForma {
+  campo: "modalidade" | "bandeira" | "parcelas";
+  shift: string;
+  cielo: string;
+  /** Um dos lados não informa o campo: a diferença existe, mas não indica o valor correto. */
+  ausente: boolean;
+}
+
+/** Regra única de comparação da forma de pagamento (usada no vínculo e na exportação de correções). */
+export function compararForma(s: VendaShift, t: TransacaoCielo): DiferencaForma[] {
+  const d: DiferencaForma[] = [];
+  if (s.modalidade !== t.modalidade) {
+    d.push({ campo: "modalidade", shift: NOME_MODALIDADE[s.modalidade], cielo: NOME_MODALIDADE[t.modalidade], ausente: s.modalidade === "outro" || t.modalidade === "outro" });
+  }
   if (s.modalidade !== "pix" && t.modalidade !== "pix" && s.bandeira !== t.bandeira) {
-    d.push(`bandeira: Shift ${s.bandeira || "?"} × Cielo ${t.bandeira || "?"}`);
+    d.push({ campo: "bandeira", shift: s.bandeira, cielo: t.bandeira, ausente: !s.bandeira || !t.bandeira });
   }
   if (s.modalidade === "credito" && t.modalidade === "credito" && s.parcelas !== t.parcelas) {
-    d.push(`parcelas: Shift ${s.parcelas}x × Cielo ${t.parcelas}x`);
+    d.push({ campo: "parcelas", shift: `${s.parcelas}x`, cielo: `${t.parcelas}x`, ausente: !s.parcelas || !t.parcelas });
   }
   return d;
+}
+
+function diferencas(s: VendaShift, t: TransacaoCielo): string[] {
+  return compararForma(s, t).map((x) => `${x.campo}: Shift ${x.shift || "?"} × Cielo ${x.cielo || "?"}`);
 }
 
 interface ResultadoDoc {

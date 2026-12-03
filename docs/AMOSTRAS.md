@@ -76,6 +76,15 @@ fora da Baixa no ERP até ser confirmada; confirmada, as O.S. aparecem com a liq
 O vínculo automático continua exigindo igualdade exata. O caso real é conferido no ensaio com
 `CONCILIADOR_CASO_MANUAL`, sem versionar os identificadores.
 
+**Exportar correções para o Shift (03/12/2026).** XLSX somente de leitura (`src/lib/conciliacao/correcoesShift.ts`):
+uma linha por lançamento do Shift com vínculo gravado no período (data da venda), em Divergências ou já confirmado como
+conciliado, cuja modalidade, bandeira ou parcelas diferem da transação Cielo. A diferença é recalculada dos valores
+originais com a mesma regra do vínculo (`compararForma`); a confirmação preserva o motivo gravado, usado só quando a
+transação não pode ser lida. Campo ausente não vira sugestão; diferença só de valor ou de unidade/de-para não entra;
+sugestões não gravadas não entram. Identificadores vão como texto (zeros à esquerda); valor individual da linha.
+Com as amostras de 19/11 saem exatamente 2 lançamentos: Visa débito → crédito à vista e Visa crédito 3x → Mastercard
+crédito 3x, antes e depois de confirmar; o grupo de 2 O.S. com R$ 0,50 a menor na Cielo fica fora.
+
 **Pix (23 linhas com identificador).** Os valores variam (zeros, "-", 8 dígitos, 32 caracteres) e nenhum é igual a
 ID Pix, TxID, NSU ou autorização dos Pix da Cielo. O identificador é importado e preservado, mas **não** é usado no
 vínculo automático; o Pix segue a regra por atributos.

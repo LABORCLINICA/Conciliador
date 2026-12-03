@@ -120,6 +120,17 @@ export function buscarShift(p: Periodo) {
   );
 }
 
+/** Transações por id (ex.: vínculo cuja venda Cielo está fora do período filtrado). */
+export async function buscarTransacoesPorIds(ids: readonly string[]): Promise<LinhaTransacaoView[]> {
+  const saida: LinhaTransacaoView[] = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await supabase.from("conc_v_transacoes").select("*").in("id", ids.slice(i, i + 200));
+    if (error) throw new Error(error.message);
+    saida.push(...((data ?? []) as LinhaTransacaoView[]));
+  }
+  return saida;
+}
+
 export function buscarTransacoes(p: Periodo) {
   return buscarTudo<LinhaTransacaoView>((de, ate) =>
     supabase.from("conc_v_transacoes").select("*").gte("data_venda", p.de).lte("data_venda", p.ate)

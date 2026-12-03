@@ -6,7 +6,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Carregando, DialogoMotivo, Falha, FiltroPeriodo, Indicador, Pagina, Situacao } from "@/components/comum";
 import { brl, periodoPadrao } from "@/lib/formato";
 import { useAcesso } from "@/hooks/useAcesso";
-import { buscarEstabelecimentos, buscarShift, buscarTransacoes, rpc, type LinhaShiftView, type LinhaTransacaoView, type Periodo } from "@/lib/consultas";
+import { buscarEstabelecimentos, buscarShift, buscarTransacoes, buscarTransacoesPorIds, rpc, type LinhaShiftView, type LinhaTransacaoView, type Periodo } from "@/lib/consultas";
 import { CRITERIO_DOC, conciliar, type Proposta } from "@/lib/conciliacao/motor";
 import { docComparavel } from "@/lib/dominio/normalizacao";
 import { formatarBRL, paraCentavos } from "@/lib/moeda";
@@ -14,6 +14,7 @@ import { transacaoDaLinha, vendaShiftDaLinha, vinculoDaLinha } from "@/lib/conci
 import { formatarData } from "@/lib/datas";
 import { OcorrenciasCielo } from "./OcorrenciasCielo";
 import { DialogoVinculoManual } from "@/components/VinculoManual";
+import { baixarPlanilhaCorrecoes, correcoesParaShift } from "@/lib/conciliacao/correcoesShift";
 import { categoriaDoStatus } from "@/lib/conciliacao/ocorrencias";
 
 const SEM_LINHAS: string[] = [];
@@ -137,6 +138,28 @@ export default function Vendas() {
     return `${r.gravados} vínculo(s) gravado(s)${r.ignorados ? `; ${r.ignorados} ignorado(s): um dos lados já tinha vínculo ou o grupo não fechou com a venda Cielo` : ""}.`;
   });
 
+  /** Somente leitura: todas as linhas do período (não só a aba ativa), sem gravar nada. */
+  const exportarCorrecoes = async () => {
+    if (!shift.data || !dados) return;
+    setOcupado(true); setMensagem(null);
+    try {
+      const porTrans = new Map(dados.porTrans);
+      const faltam = [...new Set(shift.data.filter((s) => s.vinculo_id && s.transacao_id && !porTrans.has(s.transacao_id)).map((s) => s.transacao_id!))];
+      if (faltam.length) for (const t of await buscarTransacoesPorIds(faltam)) porTrans.set(t.id, t);
+      const { linhas, semEvidencia } = correcoesParaShift(shift.data, porTrans);
+      if (linhas.length === 0) {
+        setMensagem("Nenhuma correção de modalidade, bandeira ou parcelas no período.");
+      } else {
+        await baixarPlanilhaCorrecoes(linhas, periodo);
+        setMensagem(`Planilha gerada com ${linhas.length} lançamento(s) do Shift para corrigir.${semEvidencia ? ` ${semEvidencia} vínculo(s) sem dados suficientes para comparar ficaram de fora.` : ""}`);
+      }
+    } catch (e) {
+      setMensagem(`Erro: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setOcupado(false);
+    }
+  };
+
   const carregando = shift.isLoading || trans.isLoading || est.isLoading;
   const erro = shift.error ?? trans.error ?? est.error;
   const r = dados?.resultado;
@@ -145,7 +168,15 @@ export default function Vendas() {
     <Pagina
       titulo="Conciliação de vendas"
       descricao="Pagamentos do Shift em crédito, débito e Pix × transações Cielo. No cartão, o vínculo automático usa o DOC TED do Shift = código de autorização Cielo, com a mesma data e soma igual ao bruto em centavos; sem DOC, exige data, unidade (por estabelecimento confirmado), modalidade, bandeira, parcelas e valor bruto iguais. Candidato único dos dois lados; data e valor sozinhos não vinculam. O vínculo manual aceita várias linhas do Shift numa venda Cielo e grava divergência quando a soma não fecha."
-      acoes={<FiltroPeriodo valor={periodo} onChange={setPeriodo} />}
+      acoes={
+        <div className="flex flex-wrap items-end gap-2">
+          <FiltroPeriodo valor={periodo} onChange={setPeriodo} />
+          <Button variant="secondary" disabled={!dados || ocupado} onClick={exportarCorrecoes}
+            title="XLSX com os lançamentos do Shift cuja modalidade, bandeira ou parcelas diferem da Cielo (vínculos gravados do período). Não altera nada.">
+            Exportar correções para o Shift
+          </Button>
+        </div>
+      }
     >
       {carregando && <Carregando />}
       {erro && <Falha erro={erro} />}
