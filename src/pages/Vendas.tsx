@@ -13,7 +13,10 @@ import { formatarBRL, paraCentavos } from "@/lib/moeda";
 import { transacaoDaLinha, vendaShiftDaLinha, vinculoDaLinha } from "@/lib/conciliacao/mapeamento";
 import { formatarData } from "@/lib/datas";
 import { OcorrenciasCielo } from "./OcorrenciasCielo";
+import { DialogoVinculoManual } from "@/components/VinculoManual";
 import { categoriaDoStatus } from "@/lib/conciliacao/ocorrencias";
+
+const SEM_LINHAS: string[] = [];
 
 type Aba = "conciliadas" | "divergentes" | "propostas" | "pendentes" | "sem_shift" | "sem_cielo" | "fora" | "ocorrencias";
 
@@ -56,6 +59,16 @@ function ComposicaoGrupo({ linhas, valorCielo }: { linhas: LinhaShiftView[]; val
   );
 }
 
+/** Um bloco por vínculo gravado: a linha avulsa, ou todas as linhas do grupo (mesma transação Cielo). */
+function agruparVinculos(linhas: LinhaShiftView[]): LinhaShiftView[][] {
+  const blocos = new Map<string, LinhaShiftView[]>();
+  for (const s of linhas) {
+    const k = s.grupo_id ?? s.id;
+    blocos.set(k, [...(blocos.get(k) ?? []), s]);
+  }
+  return [...blocos.values()];
+}
+
 function DadosCielo({ t }: { t: LinhaTransacaoView }) {
   const id = t.modalidade === "pix" ? `ID Pix ${t.id_pix ?? "—"}` : `NSU ${t.nsu ?? "—"} · Aut. ${t.autorizacao ?? "—"}`;
   return (
@@ -78,7 +91,7 @@ export default function Vendas() {
   const [aba, setAba] = useState<Aba>("propostas");
   const [mensagem, setMensagem] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState(false);
-  const [dialogo, setDialogo] = useState<{ tipo: "desfazer"; vinculo: string } | { tipo: "vincular"; shift: string; transacao: string } | null>(null);
+  const [dialogo, setDialogo] = useState<{ tipo: "desfazer"; vinculo: string } | { tipo: "vincular"; transacao: string; shifts: string[] } | null>(null);
 
   const shift = useQuery({ queryKey: ["shift", periodo], queryFn: () => buscarShift(periodo) });
   const trans = useQuery({ queryKey: ["transacoes", periodo], queryFn: () => buscarTransacoes(periodo) });
@@ -101,6 +114,8 @@ export default function Vendas() {
       porShift, porTrans, porGrupo, resultado, blocos: agruparPropostas(resultado.propostas),
       conciliadas: shift.data.filter((s) => s.status_conciliacao === "conciliada"),
       divergentes: shift.data.filter((s) => s.status_conciliacao === "divergente"),
+      vinculosConciliados: agruparVinculos(shift.data.filter((s) => s.status_conciliacao === "conciliada")),
+      vinculosDivergentes: agruparVinculos(shift.data.filter((s) => s.status_conciliacao === "divergente")),
       ocorrencias: trans.data.filter((t) => t.fonte_vendas && categoriaDoStatus(t.status_venda) !== "aprovada").length,
     };
   }, [shift.data, trans.data, est.data]);
@@ -129,7 +144,7 @@ export default function Vendas() {
   return (
     <Pagina
       titulo="Conciliação de vendas"
-      descricao="Pagamentos do Shift em crédito, débito e Pix × transações Cielo. O vínculo automático exige data, unidade (por estabelecimento confirmado), modalidade, bandeira, parcelas e valor bruto iguais, com um único candidato dos dois lados. Data e valor sozinhos não vinculam."
+      descricao="Pagamentos do Shift em crédito, débito e Pix × transações Cielo. No cartão, o vínculo automático usa o DOC TED do Shift = código de autorização Cielo, com a mesma data e soma igual ao bruto em centavos; sem DOC, exige data, unidade (por estabelecimento confirmado), modalidade, bandeira, parcelas e valor bruto iguais. Candidato único dos dois lados; data e valor sozinhos não vinculam. O vínculo manual aceita várias linhas do Shift numa venda Cielo e grava divergência quando a soma não fecha."
       acoes={<FiltroPeriodo valor={periodo} onChange={setPeriodo} />}
     >
       {carregando && <Carregando />}
@@ -137,8 +152,8 @@ export default function Vendas() {
       {dados && r && (
         <>
           <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-2">
-            <Indicador titulo="Conciliadas" valor={dados.conciliadas.length} ativo={aba === "conciliadas"} onClick={() => setAba("conciliadas")} />
-            <Indicador titulo="Divergências" valor={dados.divergentes.length} detalhe="gravadas, a conferir" ativo={aba === "divergentes"} onClick={() => setAba("divergentes")} />
+            <Indicador titulo="Conciliadas" valor={dados.conciliadas.length} detalhe={dados.vinculosConciliados.length !== dados.conciliadas.length ? `${dados.vinculosConciliados.length} venda(s) Cielo` : undefined} ativo={aba === "conciliadas"} onClick={() => setAba("conciliadas")} />
+            <Indicador titulo="Divergências" valor={dados.divergentes.length} detalhe={dados.vinculosDivergentes.length !== dados.divergentes.length ? `${dados.vinculosDivergentes.length} venda(s) Cielo; a conferir` : "gravadas, a conferir"} ativo={aba === "divergentes"} onClick={() => setAba("divergentes")} />
             <Indicador titulo="Novos vínculos" valor={r.propostas.length} detalhe={dados.blocos.length !== r.propostas.length ? `${dados.blocos.length} venda(s) Cielo; calculados, não gravados` : "calculados, não gravados"} ativo={aba === "propostas"} onClick={() => setAba("propostas")} />
             <Indicador titulo="Pendentes" valor={r.pendentes.length} detalhe="vários candidatos" ativo={aba === "pendentes"} onClick={() => setAba("pendentes")} />
             <Indicador titulo="Shift sem par" valor={r.semCorrespondenciaShift.length} ativo={aba === "sem_shift"} onClick={() => setAba("sem_shift")} />
@@ -188,17 +203,20 @@ export default function Vendas() {
                 <Table>
                   <TableHeader><TableRow><TableHead>Shift</TableHead><TableHead>Cielo</TableHead><TableHead>Vínculo</TableHead><TableHead>Recebimento</TableHead>{podeOperar && <TableHead />}</TableRow></TableHeader>
                   <TableBody>
-                    {(aba === "conciliadas" ? dados.conciliadas : dados.divergentes).map((s) => {
+                    {(aba === "conciliadas" ? dados.vinculosConciliados : dados.vinculosDivergentes).map((bloco) => {
+                      const s = bloco[0];
                       const t = s.transacao_id ? dados.porTrans.get(s.transacao_id) : undefined;
+                      const linhasGrupo = s.grupo_id ? dados.porGrupo.get(s.grupo_id) ?? bloco : bloco;
+                      const criterios = [...new Set(linhasGrupo.filter((l) => l.origem_vinculo === "manual").map((l) => l.criterio))];
                       return (
-                        <TableRow key={s.id}>
-                          <TableCell><DadosShift s={s} /></TableCell>
+                        <TableRow key={s.grupo_id ?? s.id}>
+                          <TableCell className="space-y-2">{linhasGrupo.map((l) => <DadosShift key={l.id} s={l} />)}</TableCell>
                           <TableCell>{t ? <DadosCielo t={t} /> : <span className="text-sm text-muted-foreground">EC {s.estabelecimento} · NSU {s.nsu ?? s.id_pix} (fora do período)</span>}</TableCell>
                           <TableCell className="text-xs max-w-xs">
-                            <Situacao valor={s.status_conciliacao} /> <span className="text-muted-foreground">{s.origem_vinculo === "manual" ? "manual" : "automático"}</span>
+                            <Situacao valor={s.status_conciliacao} /> <span className="text-muted-foreground">{linhasGrupo.some((l) => l.origem_vinculo === "manual") ? "manual" : "automático"}</span>
                             {(s.diferencas ?? []).map((d) => <div key={d} className="text-amber-800 mt-1">{d}</div>)}
-                            {s.origem_vinculo === "manual" && <div className="text-muted-foreground mt-1">{s.criterio}</div>}
-                            {s.grupo_id && <ComposicaoGrupo linhas={dados.porGrupo.get(s.grupo_id) ?? [s]} valorCielo={s.valor_cielo} />}
+                            {criterios.map((c) => <div key={c} className="text-muted-foreground mt-1">{c}</div>)}
+                            {linhasGrupo.length > 1 && <ComposicaoGrupo linhas={linhasGrupo} valorCielo={s.valor_cielo} />}
                           </TableCell>
                           <TableCell><Situacao valor={s.status_recebimento} /></TableCell>
                           {podeOperar && (
@@ -206,6 +224,7 @@ export default function Vendas() {
                               {s.status_conciliacao === "divergente" && (
                                 <Button size="sm" disabled={ocupado} onClick={() => executar(async () => { await rpc("conc_confirmar_vinculo", { p_id: s.vinculo_id }); return "Divergência confirmada como conciliada."; })}>Confirmar</Button>
                               )}
+                              {t && <Button size="sm" variant="outline" disabled={ocupado} onClick={() => setDialogo({ tipo: "vincular", transacao: t.id, shifts: [] })}>Incluir linha</Button>}
                               <Button size="sm" variant="outline" disabled={ocupado} onClick={() => setDialogo({ tipo: "desfazer", vinculo: s.vinculo_id! })}>Desfazer</Button>
                             </TableCell>
                           )}
@@ -227,7 +246,11 @@ export default function Vendas() {
                           {p.candidatos.map((id) => (
                             <div key={id} className="flex items-start justify-between gap-2 border-b last:border-0 pb-2">
                               <DadosCielo t={dados.porTrans.get(id)!} />
-                              {podeOperar && <Button size="sm" variant="outline" disabled={ocupado} onClick={() => setDialogo({ tipo: "vincular", shift: p.shift_id, transacao: id })}>Vincular</Button>}
+                              {podeOperar && (
+                                <Button size="sm" variant="outline" disabled={ocupado} onClick={() => setDialogo({ tipo: "vincular", transacao: id, shifts: [p.shift_id] })}>
+                                  {dados.porTrans.get(id)?.vinculo_id ? "Incluir no vínculo" : "Vincular"}
+                                </Button>
+                              )}
                             </div>
                           ))}
                         </TableCell>
@@ -276,13 +299,18 @@ export default function Vendas() {
         onFechar={() => setDialogo(null)}
         onConfirmar={(motivo) => dialogo?.tipo === "desfazer" && executar(async () => { await rpc("conc_desfazer_vinculo", { p_id: dialogo.vinculo, p_motivo: motivo }); return "Vínculo desfeito."; })}
       />
-      <DialogoMotivo
+      <DialogoVinculoManual
         aberto={dialogo?.tipo === "vincular"}
-        titulo="Vincular manualmente"
-        descricao="Informe o que comprova a associação (ex.: comprovante da máquina conferido). O vínculo manual fica registrado com o seu usuário."
-        rotuloBotao="Vincular"
+        transacao={dialogo?.tipo === "vincular" ? dados?.porTrans.get(dialogo.transacao) : undefined}
+        linhas={shift.data ?? []}
+        inicial={dialogo?.tipo === "vincular" ? dialogo.shifts : SEM_LINHAS}
         onFechar={() => setDialogo(null)}
-        onConfirmar={(motivo) => dialogo?.tipo === "vincular" && executar(async () => { await rpc("conc_vincular_manual", { p_shift: dialogo.shift, p_transacao: dialogo.transacao, p_observacao: motivo }); return "Vínculo manual gravado."; })}
+        onConfirmar={(shifts, motivo) => dialogo?.tipo === "vincular" && executar(async () => {
+          const r = await rpc<{ status: string; linhas: number; diferenca: number }>("conc_vincular_manual_grupo", { p_transacao: dialogo.transacao, p_shifts: shifts, p_observacao: motivo });
+          return r.status === "divergente"
+            ? `Vínculo manual gravado como divergente (${r.linhas} linha(s) do Shift); confira em Divergências.`
+            : `Vínculo manual gravado como conciliado (${r.linhas} linha(s) do Shift).`;
+        })}
       />
     </Pagina>
   );

@@ -66,6 +66,16 @@ por diferença de valor. O caso real conferido (19/11, DOC = autorização, brut
 "Pendentes" e vincula como conciliada; o teste o confere quando `CONCILIADOR_CASO_REAL` está definida, sem versionar
 os identificadores.
 
+**Vínculo manual de várias linhas (03/12/2026).** Uma venda Cielo pode quitar O.S. cuja soma não fecha em centavos
+(caso real de 19/11: duas O.S. de um mesmo DOC somando R$ 0,50 a mais que a venda). O diálogo de vínculo manual
+permite selecionar várias linhas do Shift, ou incluir uma linha num vínculo existente (a venda já vinculada aparece
+como candidata na pendência), e mostra as O.S., a soma no Shift, o bruto da Cielo e a diferença antes de gravar.
+A função `conc_vincular_manual_grupo` grava tudo ou nada: soma = bruto → conciliada; diferente → divergente, com a
+diferença registrada e justificativa obrigatória; linha já vinculada a outra transação é recusada. A divergência fica
+fora da Baixa no ERP até ser confirmada; confirmada, as O.S. aparecem com a liquidação só na 1ª linha do grupo.
+O vínculo automático continua exigindo igualdade exata. O caso real é conferido no ensaio com
+`CONCILIADOR_CASO_MANUAL`, sem versionar os identificadores.
+
 **Pix (23 linhas com identificador).** Os valores variam (zeros, "-", 8 dígitos, 32 caracteres) e nenhum é igual a
 ID Pix, TxID, NSU ou autorização dos Pix da Cielo. O identificador é importado e preservado, mas **não** é usado no
 vínculo automático; o Pix segue a regra por atributos.

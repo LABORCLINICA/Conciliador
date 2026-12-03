@@ -12,6 +12,7 @@ que tem o projeto vinculado. Nunca use `db push`: o ledger tem migrations penden
 | Repositório `LABORCLINICA/Conciliador` | **publicado** | https://github.com/LABORCLINICA/Conciliador, `main` em `a01b92e` (SHA remoto = local) |
 | Projeto na Vercel | **publicado** | https://conciliador-mu-nine.vercel.app — bundle idêntico ao build local de `a01b92e` com as 3 variáveis; chave no formato `sb_publishable_` |
 | Migration `20261203120000_conciliador_doc_ted_vinculo_agrupado.sql` | **não aplicada** (aguarda autorização) | ensaio PGlite; compatível com o app publicado. O app que lê `doc_ted`/grupos só pode ir para `main` depois dela. |
+| Migration `20261203180000_conciliador_vinculo_manual_grupo.sql` | **não aplicada** (aguarda autorização) | ensaio PGlite; só aditiva (2 funções novas). O app que usa `conc_vincular_manual_grupo` só pode ir para `main` depois dela. |
 | Ativação do card | **ativo** | `UPDATE` com checagem de exatamente 1 registro; `get_user_access` devolve o card (admin) para os 2 administradores |
 
 Verificação em produção, dentro de transação desfeita (ROLLBACK):
@@ -54,4 +55,6 @@ Conferência:
   `supabase migration repair --status reverted 20261202150000 --linked`. Apaga os dados importados.
 - DOC TED / vínculo agrupado: bloco ROLLBACK da migration 20261203120000 (exige não haver grupos gravados),
   depois `supabase migration repair --status reverted 20261203120000 --linked`.
+- Vínculo manual agrupado: `DROP FUNCTION financeiro.conc_vincular_manual_grupo(uuid, uuid[], text); DROP FUNCTION financeiro.conc_brl(numeric);`
+  e `supabase migration repair --status reverted 20261203180000 --linked` (os vínculos gravados continuam válidos).
 - Registro no HUB: `DELETE FROM public.user_app_roles` e `public.hub_app_roles` do app, depois `public.hub_apps` com slug `conciliador`.

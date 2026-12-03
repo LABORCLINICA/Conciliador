@@ -12,7 +12,7 @@ A base (entrada pelo HUB, guarda de acesso, leitura de planilhas, centavos) veio
 | Tela | Papel | Conteúdo |
 |---|---|---|
 | Importação | operador, admin | Vendas do Shift (.csv), Detalhado de vendas Cielo (.xlsx) e Recebíveis Cielo (.xlsx). Prévia com tipo, período, linhas válidas, erros e avisos antes de confirmar. Histórico de lotes. |
-| Conciliação de vendas | todos | Vínculo pelo "Numero DOC TED" do Shift = autorização Cielo (cartão), inclusive várias linhas numa venda, e pelos atributos. Conciliadas, divergências, novos vínculos calculados, pendentes (vários candidatos), sem correspondência de cada lado e fora da conciliação. Confirmar, desfazer e vincular manualmente (com motivo). Visão **Ocorrências da Cielo** (só leitura): vendas com "Status da venda" diferente de Aprovada, contagem por status, filtros de período, estabelecimento e status, e o vínculo com o Shift. |
+| Conciliação de vendas | todos | Vínculo pelo "Numero DOC TED" do Shift = autorização Cielo (cartão), inclusive várias linhas numa venda, e pelos atributos. Conciliadas, divergências, novos vínculos calculados, pendentes (vários candidatos), sem correspondência de cada lado e fora da conciliação. Confirmar, desfazer e vincular manualmente (com motivo), inclusive várias O.S. numa venda Cielo ou incluir uma O.S. num vínculo existente; o diálogo mostra soma no Shift, bruto da Cielo e diferença antes de gravar. Visão **Ocorrências da Cielo** (só leitura): vendas com "Status da venda" diferente de Aprovada, contagem por status, filtros de período, estabelecimento e status, e o vínculo com o Shift. |
 | Recebimentos | todos | Lançamentos liquidados × previstos, bruto/taxa/líquido, ajustes sem venda (cessão), andamento por parcela e vínculo com o Shift. Filtros de pagamento (ou previsão), EC, NSU exato (com ou sem zeros à esquerda) e valor bruto ou líquido em pt-BR; os cards somam o recorte filtrado. |
 | Baixa no ERP | todos | Vendas conciliadas com o status do recebimento (recebida, parcial, prevista), para a baixa manual no Shift. Exporta CSV. |
 | Estabelecimentos | todos (edição: operador, admin) | Vínculo EC Cielo (e máquina) → unidade do Shift; um EC pode atender várias unidades. Só vínculo confirmado concilia. |
@@ -49,7 +49,9 @@ npm run build
 - Migrations (bloco ROLLBACK no cabeçalho de cada uma):
   - `supabase/migrations/20261202150000_conciliador_base.sql`;
   - `supabase/migrations/20261203120000_conciliador_doc_ted_vinculo_agrupado.sql`: coluna `doc_ted`, vínculo
-    agrupado (várias linhas do Shift numa venda Cielo) e de-para EC × várias unidades.
+    agrupado (várias linhas do Shift numa venda Cielo) e de-para EC × várias unidades;
+  - `supabase/migrations/20261203180000_conciliador_vinculo_manual_grupo.sql`: vínculo manual de várias linhas
+    numa venda Cielo, criando ou complementando o grupo de forma atômica (soma diferente → divergente).
 - Cartão e papéis no HUB: `supabase/sql/registro_hub_conciliador.sql` (idempotente; nasce inativo).
 - Aplicação e publicação: [docs/PUBLICACAO.md](docs/PUBLICACAO.md).
 

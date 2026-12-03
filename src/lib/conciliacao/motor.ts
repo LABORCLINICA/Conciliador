@@ -216,7 +216,8 @@ function conciliarPorDoc(
     const soma = linhas.reduce((x, l) => x + l.valor, 0);
     const descr = `DOC ${doc}: ${linhas.length} linha(s) somando ${reais(soma)}`;
     if (candsVinc.length > 0 || codigosVinculados.has(k)) {
-      pendente(linhas, cands, `${descr}; conflito com vínculo já gravado (venda Cielo ou linha do Shift com o mesmo código)`, k);
+      // A venda já vinculada entra como candidata: o usuário pode incluir a linha no vínculo existente.
+      pendente(linhas, [...cands, ...candsVinc], `${descr}; conflito com vínculo já gravado (venda Cielo ou linha do Shift com o mesmo código)`, k);
       continue;
     }
     if (cands.length > 1) {

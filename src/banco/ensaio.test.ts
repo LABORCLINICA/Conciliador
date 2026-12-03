@@ -75,6 +75,8 @@ function clienteComo(uid: string): ClienteRpc {
       const nomes = Object.keys(args);
       const valores = nomes.map((k) => {
         const v = args[k];
+        // Lista de valores simples vira array do Postgres (como o PostgREST faz para uuid[]); objetos, jsonb.
+        if (Array.isArray(v) && v.every((x) => x === null || typeof x !== "object")) return v;
         return v !== null && typeof v === "object" ? JSON.stringify(v) : v;
       });
       try {
@@ -123,6 +125,7 @@ beforeAll(async () => {
   }
   await db.exec(ler("supabase/migrations/20261202150000_conciliador_base.sql"));
   await db.exec(ler("supabase/migrations/20261203120000_conciliador_doc_ted_vinculo_agrupado.sql"));
+  await db.exec(ler("supabase/migrations/20261203180000_conciliador_vinculo_manual_grupo.sql"));
   await db.exec(ler("supabase/sql/registro_hub_conciliador.sql"));
   // Papéis dos usuários de teste (o HUB faz isso pela tela /admin/usuarios).
   for (const [uid, papel] of [[U.operador, "operador"], [U.leitor, "leitor"], [U.bloqueado, "leitor"]] as const) {
@@ -553,6 +556,108 @@ describe("Numero DOC TED e vínculo agrupado (sintético)", () => {
   });
 });
 
+describe("vínculo manual de várias linhas com uma venda Cielo (sintético)", () => {
+  // Fictício: duas O.S. (89,50 + 27,00) pagas numa venda Cielo de 116,00, com o mesmo DOC = autorização.
+  const DIA = "2026-12-06";
+  const EC = "1000000003";
+  const UNI = "UNIDADE MANUAL - CNES 0000005";
+  const linha = (os: string, valor: number, doc: string): ShiftSintetico => ({
+    data_venda: DIA, os, descricao: `Recebimento da O.S.: ${os}`, unidade: UNI, pagamento: "ELO - DEBITO", modalidade: "debito",
+    bandeira: "ELO", parcelas: 1, valor, doc_ted: doc, doc_confirmavel: true,
+  });
+  const cielo = (nsu: string, autorizacao: string, valor: number) =>
+    venda({ nsu, autorizacao, valor, data_venda: DIA, estabelecimento: EC, maquina: "00000031", bandeira: "ELO" });
+  const t116 = cielo("800001", "900050", 11600);
+  const tOutra = cielo("800002", "900060", 3000);
+  const tExata = cielo("800003", "900070", 5000);
+  const id = async (os: string) => (await consulta<{ id: string }>(U.operador, "SELECT id FROM financeiro.conc_shift_vendas WHERE os = $1", [os]))[0].id;
+  const idT = async (nsu: string) => (await consulta<{ id: string }>(U.operador, "SELECT id FROM financeiro.conc_cielo_transacoes WHERE nsu = $1", [nsu]))[0].id;
+  const manual = async (uid: string, nsu: string, oss: string[], motivo: string) =>
+    clienteComo(uid).rpc("conc_vincular_manual_grupo", { p_transacao: await idT(nsu), p_shifts: await Promise.all(oss.map(id)), p_observacao: motivo });
+  const vinculos = () => consulta<{ os: string; status: string; origem: string; grupo: boolean; diferencas: string[] }>(U.leitor,
+    `SELECT s.os, v.status, v.origem, v.grupo_id IS NOT NULL AS grupo, v.diferencas FROM financeiro.conc_vinculos v
+     JOIN financeiro.conc_shift_vendas s ON s.id = v.shift_id WHERE s.data_venda = $1 ORDER BY s.os`, [DIA]);
+
+  it("vínculo manual existente (1 O.S.) + inclusão da 2ª O.S.: um grupo divergente com R$ 0,50 a menor na Cielo", async () => {
+    const c = clienteComo(U.operador);
+    await gravarLeitura(c, leituraShift([linha("960-1", 8950, "900050"), linha("960-2", 2700, "900050"), linha("960-3", 3000, ""),
+      linha("960-4", 2000, ""), linha("960-5", 3000, "")]), hash("manual-shift"));
+    await gravarLeitura(c, leituraVendas([t116, tOutra, tExata]), hash("manual-vendas"));
+    // Situação de partida (como em produção): vínculo manual avulso da 1ª O.S., gravado pela função antiga.
+    expect((await c.rpc("conc_vincular_manual", { p_shift: await id("960-1"), p_transacao: await idT("800001"), p_observacao: "duas O.S. num pagamento" })).error).toBeNull();
+
+    // A 2ª O.S. fica pendente por conflito, com a venda já vinculada como candidata (para complementar).
+    const { resultado } = await conciliarNoBanco(U.operador);
+    const id2 = await id("960-2");
+    expect(resultado.pendentes.find((x) => x.shift_id === id2)).toMatchObject({ candidatos: [await idT("800001")] });
+
+    // Sem justificativa: recusado.
+    expect((await manual(U.operador, "800001", ["960-2"], " ")).error?.message).toMatch(/motivo/);
+    // Leitor não grava.
+    expect((await manual(U.leitor, "800001", ["960-2"], "x")).error?.message).toMatch(/Sem permissão/);
+
+    const r = await manual(U.operador, "800001", ["960-2"], "desconto de R$ 0,50 no caixa");
+    expect(r.error).toBeNull();
+    expect(r.data).toMatchObject({ status: "divergente", linhas: 2, incluidas: 1 });
+    const v = await vinculos();
+    const dif = ["valor: Shift R$ 116,50 × Cielo R$ 116,00 (diferença de R$ 0,50 a menor na Cielo)"];
+    expect(v.filter((x) => x.os.startsWith("960-1") || x.os.startsWith("960-2"))).toEqual([
+      { os: "960-1", status: "divergente", origem: "manual", grupo: true, diferencas: dif },
+      { os: "960-2", status: "divergente", origem: "manual", grupo: true, diferencas: dif },
+    ]);
+    // Valores originais preservados.
+    expect(await consulta(U.leitor, "SELECT valor::text FROM financeiro.conc_shift_vendas WHERE os IN ('960-1', '960-2') ORDER BY os"))
+      .toEqual([{ valor: "89.50" }, { valor: "27.00" }]);
+    expect(await consulta(U.leitor, "SELECT valor::text FROM financeiro.conc_cielo_transacoes WHERE nsu = '800001'")).toEqual([{ valor: "116.00" }]);
+    // Uma linha na visão de transações, com as duas O.S.
+    const t = await consulta<{ shift_ids: string[]; status_conciliacao: string }>(U.leitor, "SELECT shift_ids, status_conciliacao FROM financeiro.conc_v_transacoes WHERE nsu = '800001'");
+    expect(t).toEqual([{ shift_ids: [await id("960-1"), id2], status_conciliacao: "divergente" }]);
+    // O motor não propõe nada para o grupo (as duas linhas e a venda estão vinculadas).
+    const depois = await conciliarNoBanco(U.operador);
+    expect(depois.resultado.pendentes.some((x) => x.shift_id === id2)).toBe(false);
+  });
+
+  it("atômico: linha já vinculada a outra transação impede a inclusão e nada é gravado", async () => {
+    const c = clienteComo(U.operador);
+    expect((await c.rpc("conc_vincular_manual_grupo", { p_transacao: await idT("800002"), p_shifts: [await id("960-3")], p_observacao: "comprovante" })).data)
+      .toMatchObject({ status: "conciliada", linhas: 1 });
+    const antes = await vinculos();
+    // 960-3 (já na venda 800002) junto com uma linha livre (960-4) → erro; 960-4 continua sem vínculo.
+    const r = await manual(U.operador, "800001", ["960-4", "960-3"], "teste");
+    expect(r.error?.message).toMatch(/O\.S\. 960-3 já tem vínculo com outra transação Cielo/);
+    expect(await vinculos()).toEqual(antes);
+    // Linhas que já estão no vínculo não são "incluídas" de novo.
+    expect((await manual(U.operador, "800001", ["960-1"], "de novo")).error?.message).toMatch(/já estão neste vínculo/);
+  });
+
+  it("soma exata no vínculo manual de várias linhas: grava como conciliada", async () => {
+    const r = await manual(U.operador, "800003", ["960-4", "960-5"], "duas O.S. num pagamento");
+    expect(r.data).toMatchObject({ status: "conciliada", linhas: 2, diferenca: 0 });
+    expect((await vinculos()).filter((x) => x.os === "960-4" || x.os === "960-5").map((x) => [x.status, x.grupo, x.diferencas])).toEqual([
+      ["conciliada", true, []], ["conciliada", true, []],
+    ]);
+  });
+
+  it("Recebimentos e Baixa: o grupo divergente fica fora da Baixa até ser confirmado; depois, liquidação contada uma vez", async () => {
+    await gravarLeitura(clienteComo(U.operador), leituraRecebiveis([parcela(t116, 1, "liquidado", DIA, DIA)]), hash("manual-receb"));
+    // Recebimento: um lançamento só, a venda inteira recebida.
+    expect(await consulta(U.leitor, "SELECT bruto_liquidado::text, status_recebimento FROM financeiro.conc_v_recebimento_transacao WHERE transacao_id = $1", [await idT("800001")]))
+      .toEqual([{ bruto_liquidado: "116.00", status_recebimento: "recebida" }]);
+    expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_cielo_recebiveis WHERE nsu = '800001'")).toHaveLength(1);
+    // Divergência: não aparece para baixa (tratamento atual de divergências).
+    expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_v_baixa_erp WHERE nsu = '800001'")).toEqual([]);
+    // Confirmada a divergência (grupo inteiro), as duas O.S. vão para a baixa e a liquidação aparece só na 1ª linha.
+    const vid = (await consulta<{ id: string }>(U.operador, "SELECT vinculo_id AS id FROM financeiro.conc_v_shift WHERE os = '960-2'"))[0].id;
+    expect((await clienteComo(U.operador).rpc("conc_confirmar_vinculo", { p_id: vid })).error).toBeNull();
+    const baixa = await consulta<{ os: string; grupo_ordem: number; grupo_linhas: number; bruto_liquidado: string | null; valor_cielo: string }>(U.leitor,
+      "SELECT os, grupo_ordem, grupo_linhas, bruto_liquidado::text, valor_cielo::text FROM financeiro.conc_v_baixa_erp WHERE nsu = '800001' ORDER BY grupo_ordem");
+    expect(baixa).toEqual([
+      { os: "960-1", grupo_ordem: 1, grupo_linhas: 2, bruto_liquidado: "116.00", valor_cielo: "116.00" },
+      { os: "960-2", grupo_ordem: 2, grupo_linhas: 2, bruto_liquidado: null, valor_cielo: "116.00" },
+    ]);
+  });
+});
+
 describe.skipIf(!temAmostras)("amostras reais no banco", () => {
   async function leitura(nome: "shift" | "vendas" | "recebiveis" | "vendasHistorico" | "shiftDoc"): Promise<LeituraQualquer> {
     const a = lerAmostra(nome);
@@ -745,6 +850,26 @@ describe.skipIf(!temAmostras)("amostras reais no banco", () => {
       expect(paraCentavos(linhaCaso[0].valor)).toBe(Number(centavos));
       expect(paraCentavos(linhaCaso[0].valor_cielo)).toBe(Number(centavos));
       expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_estabelecimentos WHERE estabelecimento = $1", [ec])).toEqual([]);
+    }
+
+    // Caso manual real, sem versionar identificadores: CONCILIADOR_CASO_MANUAL="data|O.S. já vinculada|O.S. a incluir|autorização".
+    const manualReal = process.env.CONCILIADOR_CASO_MANUAL?.split("|");
+    if (manualReal) {
+      const [data, os1, os2, aut] = manualReal;
+      const idS = async (os: string) => (await consulta<{ id: string }>(U.admin2, "SELECT id FROM financeiro.conc_shift_vendas WHERE data_venda = $1 AND os = $2", [data, os]))[0].id;
+      const tId = (await consulta<{ id: string }>(U.admin2, "SELECT id FROM financeiro.conc_cielo_transacoes WHERE data_venda = $1 AND autorizacao = $2 AND status_venda = 'Aprovada'", [data, aut]))[0].id;
+      // Como em produção: vínculo manual avulso da 1ª O.S. (função antiga), depois a inclusão da 2ª.
+      expect((await c.rpc("conc_vincular_manual", { p_shift: await idS(os1), p_transacao: tId, p_observacao: "duas O.S. num pagamento" })).error).toBeNull();
+      const r = await c.rpc("conc_vincular_manual_grupo", { p_transacao: tId, p_shifts: [await idS(os2)], p_observacao: "inclusão da 2ª O.S. (ensaio)" });
+      expect(r.error).toBeNull();
+      const grupo = await consulta<{ os: string; status_conciliacao: string; grupo_linhas: number; grupo_valor: string; valor_cielo: string; diferencas: string[] }>(U.leitor,
+        "SELECT os, status_conciliacao, grupo_linhas, grupo_valor::text, valor_cielo::text, diferencas FROM financeiro.conc_v_shift WHERE transacao_id = $1 ORDER BY os", [tId]);
+      console.log("CASO_MANUAL", JSON.stringify({ resultado: r.data, linhas: grupo.map((g) => ({ ...g, os: g.os === os1 ? "os1" : g.os === os2 ? "os2" : "outra" })) }));
+      expect(grupo.map((g) => g.os)).toEqual([os1, os2].sort());
+      expect(grupo.every((g) => g.status_conciliacao === "divergente" && g.grupo_linhas === 2)).toBe(true);
+      expect(grupo[0].diferencas[0]).toMatch(/diferença de R\$ 0,50 a menor na Cielo/);
+      expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_v_transacoes WHERE id = $1", [tId])).toHaveLength(1);
+      expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_v_baixa_erp WHERE transacao_id = $1", [tId])).toEqual([]);
     }
 
     // Baixa no ERP: a soma da liquidação por linha do Shift é a das transações (nada replicado).
