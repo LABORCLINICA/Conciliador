@@ -32,6 +32,10 @@ export interface RegistroShift {
   bandeira: string;
   parcelas: number;
   valor: Centavos;
+  /** "Numero DOC TED" como veio (texto). null = arquivo sem a coluna (leiaute antigo). */
+  doc_ted: string | null;
+  /** A linha tem identidade única no arquivo (ou repetições com o mesmo DOC): pode complementar um registro antigo. */
+  doc_confirmavel: boolean;
 }
 
 export interface RegistroCieloVenda {

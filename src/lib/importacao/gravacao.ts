@@ -25,6 +25,7 @@ function linhaShift(r: RegistroShift) {
   return {
     linha: r.linha, chave: r.chave, data_venda: r.data_venda, os: r.os, descricao: r.descricao, unidade: r.unidade,
     pagamento: r.pagamento, modalidade: r.modalidade, bandeira: r.bandeira, parcelas: r.parcelas, valor: r.valor,
+    doc_ted: r.doc_ted, doc_confirmavel: r.doc_confirmavel,
   };
 }
 

@@ -17,7 +17,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { gravarLeitura, type ClienteRpc } from "@/lib/importacao/gravacao";
 import { lerGrade } from "@/lib/importacao/arquivo";
 import { lerConteudo } from "@/lib/importacao/leitores";
-import { lerAmostra, temAmostras, temVendasHistorico } from "@/lib/importacao/amostrasReais";
+import { lerAmostra, temAmostras, temShiftDoc, temVendasHistorico } from "@/lib/importacao/amostrasReais";
+import { autorizacaoComparavel, docComparavel } from "@/lib/dominio/normalizacao";
+import { CRITERIO_DOC } from "@/lib/conciliacao/motor";
 import { FILTRO_PADRAO, resumirOcorrencias } from "@/lib/conciliacao/ocorrencias";
 import { FILTROS_VAZIOS, filtrarRecebimentos, type LancamentoFiltravel } from "@/lib/recebimentos/filtros";
 import { paraCentavos } from "@/lib/moeda";
@@ -97,10 +99,14 @@ async function contar(tabela: string): Promise<number> {
 
 /** Roda o motor sobre o que está no banco (sem vínculo) e grava as propostas, como a tela faz. */
 async function conciliarNoBanco(uid: string) {
-  const shift = await consulta<LinhaShift>(uid, "SELECT * FROM financeiro.conc_v_shift WHERE vinculo_id IS NULL");
-  const trans = await consulta<LinhaTransacao>(uid, "SELECT * FROM financeiro.conc_v_transacoes WHERE vinculo_id IS NULL");
+  const shift = await consulta<LinhaShift & { vinculo_id: string | null }>(uid, "SELECT * FROM financeiro.conc_v_shift");
+  const trans = await consulta<LinhaTransacao & { vinculo_id: string | null }>(uid, "SELECT * FROM financeiro.conc_v_transacoes");
   const est = await consulta<LinhaEstabelecimento>(uid, "SELECT * FROM financeiro.conc_estabelecimentos");
-  const r = conciliar(shift.map(vendaShiftDaLinha), trans.map(transacaoDaLinha), est.map(vinculoDaLinha));
+  // Como a tela: sem vínculo entram no motor; os já vinculados só revelam conflitos da regra do DOC.
+  const r = conciliar(
+    shift.filter((s) => !s.vinculo_id).map(vendaShiftDaLinha), trans.filter((t) => !t.vinculo_id).map(transacaoDaLinha), est.map(vinculoDaLinha),
+    { shift: shift.filter((s) => s.vinculo_id).map(vendaShiftDaLinha), transacoes: trans.filter((t) => t.vinculo_id).map(transacaoDaLinha) },
+  );
   const { data, error } = await clienteComo(uid).rpc("conc_gravar_vinculos", {
     p_vinculos: r.propostas.map((p) => ({ ...p })),
   });
@@ -117,6 +123,7 @@ beforeAll(async () => {
     await db.query("INSERT INTO public.hub_profiles (id, email, ativo) VALUES ($1, $2, $3)", [id, email, k !== "bloqueado"]);
   }
   await db.exec(ler("supabase/migrations/20261202150000_conciliador_base.sql"));
+  await db.exec(ler("supabase/migrations/20261203120000_conciliador_doc_ted_vinculo_agrupado.sql"));
   await db.exec(ler("supabase/sql/registro_hub_conciliador.sql"));
   // Papéis dos usuários de teste (o HUB faz isso pela tela /admin/usuarios).
   for (const [uid, papel] of [[U.operador, "operador"], [U.leitor, "leitor"], [U.bloqueado, "leitor"]] as const) {
@@ -192,11 +199,14 @@ describe("registro no HUB e acesso", () => {
 // Dados sintéticos
 // ---------------------------------------------------------------------------------------------
 
-function leituraShift(registros: Omit<RegistroShift, "linha" | "chave">[]): Leitura<"shift_vendas"> {
+type ShiftSintetico = Omit<RegistroShift, "linha" | "chave" | "doc_ted" | "doc_confirmavel"> & Partial<Pick<RegistroShift, "doc_ted" | "doc_confirmavel" | "chave">>;
+function leituraShift(registros: ShiftSintetico[]): Leitura<"shift_vendas"> {
   return {
     tipo: "shift_vendas", erros: [], avisos: [], campoPeriodo: "data da venda", periodoVendas: null,
     periodo: { inicio: registros[0].data_venda, fim: registros[0].data_venda },
-    registros: registros.map((r, i) => ({ ...r, linha: i + 2, chave: `SINT|${r.data_venda}|${r.os}|${r.valor}|#1` })),
+    registros: registros.map((r, i) => ({
+      doc_ted: null, doc_confirmavel: false, ...r, linha: i + 2, chave: r.chave ?? `SINT|${r.data_venda}|${r.os}|${r.valor}|#1`,
+    })),
   };
 }
 
@@ -367,8 +377,180 @@ describe("importação, conciliação e recebimento (sintético)", () => {
   });
 });
 
+describe("Numero DOC TED e vínculo agrupado (sintético)", () => {
+  // Identificadores fictícios. Data, EC e unidades próprios, para não interferir nos outros blocos.
+  const DIA = "2026-12-05";
+  const EC = "1000000002";
+  const UNI_D = "UNIDADE DOC - CNES 0000003";
+  const UNI_E = "UNIDADE DOC E - CNES 0000004";
+  const deb = { data_venda: DIA, unidade: UNI_D, pagamento: "VISA - DEBITO", modalidade: "debito", bandeira: "VISA", parcelas: 1 } as const;
+  const linha = (os: string, valor: number, extra: Partial<ShiftSintetico> = {}): ShiftSintetico =>
+    ({ ...deb, os, descricao: `Recebimento da O.S.: ${os}`, valor, ...extra });
+  /** Mesmas linhas nos dois leiautes: o antigo sem DOC, o novo com DOC. 910-3 aparece 2× com DOC diferente. */
+  const shiftComDoc = (doc5: string) => leituraShift([
+    linha("910-1", 2550, { doc_ted: "900001", doc_confirmavel: true }),
+    linha("910-2", 8950, { doc_ted: "900001", doc_confirmavel: true }),
+    linha("910-3", 5000, { doc_ted: "900003", doc_confirmavel: false, chave: `SINT|${DIA}|910-3|5000|#1` }),
+    linha("910-3", 5000, { doc_ted: "900004", doc_confirmavel: false, chave: `SINT|${DIA}|910-3|5000|#2` }),
+    linha("910-5", 4000, { doc_ted: doc5, doc_confirmavel: true }),
+  ]);
+  const shiftAntigo = () => {
+    const l = shiftComDoc("");
+    return { ...l, registros: l.registros.map((r) => ({ ...r, doc_ted: null, doc_confirmavel: false })) };
+  };
+  const cielo = (nsu: string, autorizacao: string, valor: number, p: Partial<RegistroCieloVenda> = {}) =>
+    venda({ nsu, autorizacao, valor, data_venda: DIA, estabelecimento: EC, maquina: "00000021", ...p });
+  const t115 = cielo("700001", "900001", 11500);
+  const t40 = cielo("700005", "900005", 4000);
+  const tDiv = cielo("700020", "900020", 5000);
+  const tAmb1 = cielo("700030", "900030", 6000);
+  const tAmb2 = cielo("700031", "900030", 6000, { maquina: "00000022" });
+  const tDif = cielo("700040", "900040", 1500);
+
+  const idShift = async (os: string, chave?: string) =>
+    (await consulta<{ id: string }>(U.operador, `SELECT id FROM financeiro.conc_shift_vendas WHERE os = $1 AND ($2::text IS NULL OR chave = $2) LIMIT 1`, [os, chave ?? null]))[0].id;
+  const idTrans = async (nsu: string) =>
+    (await consulta<{ id: string }>(U.operador, "SELECT id FROM financeiro.conc_cielo_transacoes WHERE nsu = $1", [nsu]))[0].id;
+  const docs = async () =>
+    (await consulta<{ os: string; doc_ted: string | null }>(U.leitor,
+      `SELECT os, doc_ted FROM financeiro.conc_shift_vendas WHERE data_venda = $1 AND os LIKE '910-%' ORDER BY chave`, [DIA]));
+
+  it("reimportar o leiaute novo sobre o antigo complementa o DOC só onde a identidade é confirmada, sem duplicar nem mexer em vínculo", async () => {
+    const c = clienteComo(U.operador);
+    expect(await gravarLeitura(c, shiftAntigo(), hash("doc-antigo"))).toMatchObject({ novos: 5, existentes: 0, atualizados: 0 });
+    await gravarLeitura(c, leituraVendas([t115, t40, tDiv, tAmb1, tAmb2, tDif]), hash("doc-vendas"));
+    // Vínculo manual anterior (leiaute antigo): deve sobreviver à reimportação.
+    const manual = await c.rpc("conc_vincular_manual", { p_shift: await idShift("910-5"), p_transacao: await idTrans("700005"), p_observacao: "conferido" });
+    expect(manual.error).toBeNull();
+    const vinculosAntes = await consulta(U.leitor, "SELECT id, shift_id, transacao_id, status FROM financeiro.conc_vinculos ORDER BY id");
+    const totalAntes = await contar("conc_shift_vendas");
+
+    expect(await gravarLeitura(c, shiftComDoc("900005"), hash("doc-novo"))).toMatchObject({ novos: 0, existentes: 2, atualizados: 3 });
+    expect(await contar("conc_shift_vendas")).toBe(totalAntes);
+    expect(await docs()).toEqual([
+      { os: "910-1", doc_ted: "900001" },
+      { os: "910-2", doc_ted: "900001" },
+      { os: "910-3", doc_ted: null }, // repetida com DOC diferente: identidade não confirmável
+      { os: "910-3", doc_ted: null },
+      { os: "910-5", doc_ted: "900005" },
+    ]);
+    // Um DOC diferente num arquivo posterior não sobrescreve o já gravado.
+    expect(await gravarLeitura(c, shiftComDoc("900006"), hash("doc-novo-2"))).toMatchObject({ novos: 0, existentes: 5, atualizados: 0 });
+    expect((await docs())[4]).toEqual({ os: "910-5", doc_ted: "900005" });
+    expect(await consulta(U.leitor, "SELECT id, shift_id, transacao_id, status FROM financeiro.conc_vinculos ORDER BY id")).toEqual(vinculosAntes);
+  });
+
+  it("EC com duas unidades confirmadas; edição pelo id não cria outro registro", async () => {
+    const c = clienteComo(U.operador);
+    for (const u of [UNI_D, UNI_E]) {
+      expect((await c.rpc("conc_salvar_estabelecimento", { p_estabelecimento: EC, p_maquina: "", p_unidade: u, p_confirmado: true, p_observacao: "ensaio" })).error).toBeNull();
+    }
+    const id = (await consulta<{ id: string }>(U.operador, "SELECT id FROM financeiro.conc_estabelecimentos WHERE estabelecimento = $1 AND unidade_shift = $2", [EC, UNI_E]))[0].id;
+    expect((await c.rpc("conc_salvar_estabelecimento", { p_estabelecimento: EC, p_maquina: "", p_unidade: UNI_E, p_confirmado: true, p_observacao: "editado", p_id: id })).error).toBeNull();
+    expect(await consulta(U.leitor, "SELECT unidade_shift, observacao FROM financeiro.conc_estabelecimentos WHERE estabelecimento = $1 ORDER BY unidade_shift", [EC]))
+      .toEqual([{ unidade_shift: UNI_D, observacao: "ensaio" }, { unidade_shift: UNI_E, observacao: "editado" }]);
+  });
+
+  it("25,50 + 89,50 com o mesmo DOC = venda Cielo de 115,00: um vínculo agrupado; ambíguo e diferença de valor ficam pendentes", async () => {
+    const c = clienteComo(U.operador);
+    await gravarLeitura(c, leituraShift([
+      linha("920-1", 3000, { bandeira: "MASTERCARD", pagamento: "MASTERCARD - DEBITO", doc_ted: "900020", doc_confirmavel: true }),
+      linha("920-2", 2000, { bandeira: "MASTERCARD", pagamento: "MASTERCARD - DEBITO", doc_ted: "900020", doc_confirmavel: true }),
+      linha("930-1", 6000, { doc_ted: "900030", doc_confirmavel: true }),
+      linha("940-1", 1000, { doc_ted: "900040", doc_confirmavel: true }),
+    ]), hash("doc-casos"));
+    const { resultado, gravacao } = await conciliarNoBanco(U.operador);
+    expect(gravacao).toMatchObject({ gravados: 4, ignorados: 0 });
+
+    const v = await consulta<{ os: string; grupo_id: string | null; status_conciliacao: string; grupo_linhas: number; grupo_valor: string; valor_cielo: string; nsu: string }>(U.leitor,
+      `SELECT os, grupo_id, status_conciliacao, grupo_linhas, grupo_valor::text, valor_cielo::text, nsu FROM financeiro.conc_v_shift
+       WHERE data_venda = $1 AND os IN ('910-1', '910-2') ORDER BY os`, [DIA]);
+    expect(v.map((x) => ({ ...x, grupo_id: undefined }))).toEqual([
+      { os: "910-1", status_conciliacao: "conciliada", grupo_linhas: 2, grupo_valor: "115.00", valor_cielo: "115.00", nsu: "700001" },
+      { os: "910-2", status_conciliacao: "conciliada", grupo_linhas: 2, grupo_valor: "115.00", valor_cielo: "115.00", nsu: "700001" },
+    ]);
+    expect(v[0].grupo_id).not.toBeNull();
+    expect(v[1].grupo_id).toBe(v[0].grupo_id);
+    // Uma linha por transação, com as duas linhas do Shift.
+    const t = await consulta<{ shift_ids: string[]; grupo_id: string }>(U.leitor, "SELECT shift_ids, grupo_id FROM financeiro.conc_v_transacoes WHERE nsu = '700001'");
+    expect(t).toHaveLength(1);
+    expect(t[0].shift_ids).toEqual([await idShift("910-1"), await idShift("910-2")]);
+    expect(t[0].grupo_id).toBe(v[0].grupo_id);
+
+    // Bandeira diferente: grupo divergente. Ambíguo (2 vendas com o mesmo código) e soma diferente: pendentes.
+    expect((await consulta<{ os: string; s: string }>(U.leitor, "SELECT os, status_conciliacao AS s FROM financeiro.conc_v_shift WHERE os LIKE '920-%' ORDER BY os")).map((x) => x.s))
+      .toEqual(["divergente", "divergente"]);
+    const pend = new Map(resultado.pendentes.map((p) => [p.shift_id, p.motivo]));
+    expect(pend.get(await idShift("930-1"))).toMatch(/2 vendas Cielo com o mesmo código/);
+    expect(pend.get(await idShift("940-1"))).toMatch(/R\$ 10,00 × venda Cielo de R\$ 15,00/);
+    expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_v_shift WHERE os IN ('930-1', '940-1') AND vinculo_id IS NOT NULL")).toEqual([]);
+    // 910-3 (sem DOC confiável) fica fora: sem venda Cielo de 50,00.
+    expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_v_shift WHERE os = '910-3' AND vinculo_id IS NOT NULL")).toEqual([]);
+  });
+
+  it("Recebimentos e Baixa: um recebimento por parcela, as duas linhas do Shift, liquidação só na 1ª linha", async () => {
+    await gravarLeitura(clienteComo(U.operador), leituraRecebiveis([parcela(t115, 1, "liquidado", DIA, DIA)]), hash("doc-receb"));
+    const rt = await consulta<{ status_recebimento: string; bruto_liquidado: string }>(U.leitor,
+      `SELECT status_recebimento, bruto_liquidado::text FROM financeiro.conc_v_recebimento_transacao WHERE transacao_id = $1`, [await idTrans("700001")]);
+    expect(rt).toEqual([{ status_recebimento: "recebida", bruto_liquidado: "115.00" }]);
+    expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_cielo_recebiveis WHERE nsu = '700001'")).toHaveLength(1);
+
+    const baixa = await consulta<{ os: string; valor_shift: string; grupo_ordem: number; grupo_linhas: number; bruto_liquidado: string | null; status_recebimento: string; doc_ted: string; valor_cielo: string }>(U.leitor,
+      `SELECT os, valor_shift::text, grupo_ordem, grupo_linhas, bruto_liquidado::text, status_recebimento, doc_ted, valor_cielo::text
+       FROM financeiro.conc_v_baixa_erp WHERE nsu = '700001' ORDER BY grupo_ordem`);
+    expect(baixa).toEqual([
+      { os: "910-1", valor_shift: "25.50", grupo_ordem: 1, grupo_linhas: 2, bruto_liquidado: "115.00", status_recebimento: "recebida", doc_ted: "900001", valor_cielo: "115.00" },
+      { os: "910-2", valor_shift: "89.50", grupo_ordem: 2, grupo_linhas: 2, bruto_liquidado: null, status_recebimento: "recebida", doc_ted: "900001", valor_cielo: "115.00" },
+    ]);
+    // Somando a coluna de liquidação da Baixa, a venda entra uma vez só.
+    const soma = await consulta<{ s: string }>(U.leitor, "SELECT sum(bruto_liquidado)::text AS s FROM financeiro.conc_v_baixa_erp WHERE nsu = '700001'");
+    expect(soma[0].s).toBe("115.00");
+  });
+
+  it("o banco recusa grupo com soma diferente e vínculo avulso numa transação já agrupada", async () => {
+    const c = clienteComo(U.operador);
+    const r = await c.rpc("conc_gravar_vinculos", { p_vinculos: [
+      { shift_id: await idShift("940-1"), transacao_id: await idTrans("700040"), status: "conciliada", criterio: "teste", diferencas: [], grupo: "g" },
+      { shift_id: await idShift("910-3", `SINT|${DIA}|910-3|5000|#1`), transacao_id: await idTrans("700040"), status: "conciliada", criterio: "teste", diferencas: [], grupo: "g" },
+    ] });
+    expect(r.data).toMatchObject({ gravados: 0, ignorados: 2 });
+    const m = await c.rpc("conc_vincular_manual", { p_shift: await idShift("930-1"), p_transacao: await idTrans("700001"), p_observacao: "teste" });
+    expect(m.error?.message).toMatch(/já tem vínculo/);
+    // Grupo que inclui linha já vinculada: nada é gravado.
+    const g = await c.rpc("conc_gravar_vinculos", { p_vinculos: [
+      { shift_id: await idShift("910-1"), transacao_id: await idTrans("700030"), status: "conciliada", criterio: "teste", diferencas: [], grupo: "h" },
+      { shift_id: await idShift("930-1"), transacao_id: await idTrans("700030"), status: "conciliada", criterio: "teste", diferencas: [], grupo: "h" },
+    ] });
+    expect(g.data).toMatchObject({ gravados: 0 });
+  });
+
+  it("confirmar e desfazer agem no grupo inteiro; sem o de-para, o código não vincula", async () => {
+    const c = clienteComo(U.operador);
+    const ids = await consulta<{ id: string }>(U.operador, "SELECT vinculo_id AS id FROM financeiro.conc_v_shift WHERE os LIKE '920-%' ORDER BY os");
+    expect((await c.rpc("conc_confirmar_vinculo", { p_id: ids[0].id })).error).toBeNull();
+    expect((await consulta<{ s: string }>(U.leitor, "SELECT status_conciliacao AS s FROM financeiro.conc_v_shift WHERE os LIKE '920-%'")).map((x) => x.s))
+      .toEqual(["conciliada", "conciliada"]);
+    const desfeitosAntes = await contar("conc_vinculos_desfeitos");
+    expect((await c.rpc("conc_desfazer_vinculo", { p_id: ids[1].id, p_motivo: "ensaio" })).error).toBeNull();
+    expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_vinculos v JOIN financeiro.conc_shift_vendas s ON s.id = v.shift_id WHERE s.os LIKE '920-%'")).toEqual([]);
+    const desf = await consulta<{ grupo_id: string }>(U.leitor, "SELECT grupo_id FROM financeiro.conc_vinculos_desfeitos ORDER BY desfeito_em DESC, id LIMIT 2");
+    expect(await contar("conc_vinculos_desfeitos")).toBe(desfeitosAntes + 2);
+    expect(desf[0].grupo_id).not.toBeNull();
+    expect(desf[1].grupo_id).toBe(desf[0].grupo_id);
+
+    // Remove o de-para do EC fictício: o grupo desfeito não volta a vincular (EC sem de-para confirmado).
+    for (const e of await consulta<{ id: string }>(U.operador, "SELECT id FROM financeiro.conc_estabelecimentos WHERE estabelecimento = $1", [EC])) {
+      await c.rpc("conc_remover_estabelecimento", { p_id: e.id });
+    }
+    const { resultado, gravacao } = await conciliarNoBanco(U.operador);
+    expect(gravacao.gravados).toBe(0);
+    const id9201 = await idShift("920-1");
+    expect(resultado.pendentes.find((p) => p.shift_id === id9201)?.motivo).toMatch(/sem de-para confirmado/);
+  });
+});
+
 describe.skipIf(!temAmostras)("amostras reais no banco", () => {
-  async function leitura(nome: "shift" | "vendas" | "recebiveis" | "vendasHistorico"): Promise<LeituraQualquer> {
+  async function leitura(nome: "shift" | "vendas" | "recebiveis" | "vendasHistorico" | "shiftDoc"): Promise<LeituraQualquer> {
     const a = lerAmostra(nome);
     return lerConteudo(await lerGrade(a.nome, a.conteudo));
   }
@@ -383,7 +565,7 @@ describe.skipIf(!temAmostras)("amostras reais no banco", () => {
     expect(await gravarLeitura(c, vendas, hash("real-vendas"))).toMatchObject({ status: "concluido", linhas_validas: 92, novos: 92 });
     expect(await gravarLeitura(c, rec, hash("real-rec"))).toMatchObject({ status: "concluido", linhas_validas: 126, novos: 126 });
     // 111 lançamentos de venda → 111 transações (2 Pix + 109 de cartão; nenhuma coincide com as vendas de 01/12).
-    const transReceb = await db.query<{ n: number }>("SELECT count(*)::int n FROM financeiro.conc_cielo_transacoes WHERE fonte_recebiveis AND chave NOT LIKE '1000000001|%'");
+    const transReceb = await db.query<{ n: number }>("SELECT count(*)::int n FROM financeiro.conc_cielo_transacoes WHERE fonte_recebiveis AND chave NOT LIKE '100000000_|%'");
     expect(transReceb.rows[0].n).toBe(111);
     expect(await contar("conc_cielo_transacoes")).toBe(antesT + 92 + 111);
     // Reimportação: nada novo, nada atualizado.
@@ -500,5 +682,76 @@ describe.skipIf(!temAmostras)("amostras reais no banco", () => {
       // O filtro de EC usa o código do lançamento, independente do cadastro EC → unidade (EC sem vínculo: teste sintético).
       expect(filtrarRecebimentos(linhas, { ...FILTROS_VAZIOS, ec: "3004441413" }, "todos").cards.todos.quantidade).toBe(6);
     }
+  });
+
+  it.skipIf(!temShiftDoc || !temVendasHistorico)("Shift 158710 (leiaute novo) sobre o lote antigo e cobertura pelo DOC com de-para HIPOTÉTICO", async () => {
+    const c = clienteComo(U.admin2);
+    const doc = (await leitura("shiftDoc")) as Leitura<"shift_vendas">;
+    expect(doc.erros).toEqual([]);
+    expect(doc.registros).toHaveLength(167);
+    expect(doc.registros.reduce((s, r) => s + r.valor, 0)).toBe(2_294_606);
+    const comDoc = doc.registros.filter((r) => r.doc_ted !== null && r.doc_confirmavel).length;
+
+    const vinculosAntes = await consulta(U.leitor, "SELECT id, shift_id, transacao_id, status FROM financeiro.conc_vinculos ORDER BY id");
+    const shiftAntes = await contar("conc_shift_vendas");
+    expect(await gravarLeitura(c, doc, hash("real-shift-doc"))).toMatchObject({ novos: 0, atualizados: comDoc, existentes: 167 - comDoc });
+    expect(await gravarLeitura(c, doc, hash("real-shift-doc-2"))).toMatchObject({ novos: 0, atualizados: 0, existentes: 167 });
+    expect(await contar("conc_shift_vendas")).toBe(shiftAntes);
+    expect(await consulta(U.leitor, "SELECT id, shift_id, transacao_id, status FROM financeiro.conc_vinculos ORDER BY id")).toEqual(vinculosAntes);
+
+    // Sem de-para (como em produção: o EC 3004441413 → Eldorado II segue pendente), o código não vincula nada.
+    for (const e of await consulta<{ id: string }>(U.admin2, "SELECT id FROM financeiro.conc_estabelecimentos")) {
+      await c.rpc("conc_remover_estabelecimento", { p_id: e.id });
+    }
+    const sem = await conciliarNoBanco(U.admin2);
+    expect(sem.gravacao.gravados).toBe(0);
+
+    // HIPÓTESE do ensaio: EC/máquina → unidade tirado das próprias coincidências de autorização (1 candidato).
+    // Só mede a cobertura; o de-para real precisa ser confirmado pelo Financeiro.
+    const shift = await consulta<{ unidade: string; modalidade: string; doc_ted: string | null; data_venda: string }>(U.leitor,
+      "SELECT unidade, modalidade, doc_ted, data_venda::text FROM financeiro.conc_shift_vendas WHERE data_venda = '2026-11-19' AND modalidade IN ('debito', 'credito')");
+    const trans = await consulta<{ estabelecimento: string; maquina: string; modalidade: string; autorizacao: string }>(U.leitor,
+      "SELECT estabelecimento, maquina, modalidade, autorizacao FROM financeiro.conc_cielo_transacoes WHERE data_venda = '2026-11-19' AND status_venda = 'Aprovada'");
+    const depara = new Set<string>();
+    for (const s of shift) {
+      const d = docComparavel(s.doc_ted);
+      if (!d) continue;
+      const cand = trans.filter((t) => t.modalidade === s.modalidade && autorizacaoComparavel(t.autorizacao) === d);
+      if (cand.length === 1) depara.add(JSON.stringify([cand[0].estabelecimento, cand[0].maquina, s.unidade]));
+    }
+    for (const k of depara) {
+      const [ec, maq, uni] = JSON.parse(k) as string[];
+      await c.rpc("conc_salvar_estabelecimento", { p_estabelecimento: ec, p_maquina: maq, p_unidade: uni, p_confirmado: true, p_observacao: "hipótese do ensaio" });
+    }
+    const { resultado, gravacao } = await conciliarNoBanco(U.admin2);
+    const porDoc = resultado.propostas.filter((p) => p.criterio === CRITERIO_DOC);
+    const grupos = new Map<string, number>();
+    for (const p of porDoc) grupos.set(p.grupo ?? p.shift_id, (grupos.get(p.grupo ?? p.shift_id) ?? 0) + 1);
+    const motivos: Record<string, number> = {};
+    for (const p of resultado.pendentes) {
+      const m = p.motivo.replace(/^DOC \S+:/, "DOC x:").replace(/R\$ [\d.,-]+/g, "R$ x").replace(/EC \d+/, "EC x").replace(/^\d+/, "n");
+      motivos[m] = (motivos[m] ?? 0) + 1;
+    }
+    const cobertura = {
+      depara: depara.size, gravados: gravacao.gravados, linhasPorDoc: porDoc.length, vendasPorDoc: grupos.size,
+      agrupadas: [...grupos.values()].filter((n) => n > 1).length,
+      conciliadas: porDoc.filter((p) => p.status === "conciliada").length, divergentes: porDoc.filter((p) => p.status === "divergente").length,
+      outrasRegras: resultado.propostas.length - porDoc.length, pendentes: resultado.pendentes.length, motivos,
+    };
+    console.log("COBERTURA", JSON.stringify(cobertura));
+    expect(gravacao.gravados).toBe(resultado.propostas.length);
+    // 95 linhas de cartão com DOC: 77 vinculadas pelo código a 69 vendas Cielo (7 vendas quitam 2 ou 3 linhas);
+    // 1 divergente (bandeira); 4 linhas com soma diferente da venda ficam pendentes.
+    expect(cobertura).toMatchObject({ linhasPorDoc: 77, vendasPorDoc: 69, agrupadas: 7, conciliadas: 76, divergentes: 1 });
+    expect(resultado.pendentes.filter((p) => /diferença de R\$/.test(p.motivo) && !p.motivo.startsWith("DOC 9000"))).toHaveLength(4);
+
+    // Baixa no ERP: a soma da liquidação por linha do Shift é a das transações (nada replicado).
+    const [b] = await consulta<{ linhas: number; transacoes: number; soma_baixa: string; soma_transacoes: string }>(U.leitor,
+      `SELECT count(*)::int AS linhas, count(DISTINCT transacao_id)::int AS transacoes, coalesce(sum(bruto_liquidado), 0)::text AS soma_baixa,
+              (SELECT coalesce(sum(rt.bruto_liquidado), 0)::text FROM financeiro.conc_v_recebimento_transacao rt
+               WHERE rt.transacao_id IN (SELECT transacao_id FROM financeiro.conc_v_baixa_erp)) AS soma_transacoes
+       FROM financeiro.conc_v_baixa_erp`);
+    expect(b.soma_baixa).toBe(b.soma_transacoes);
+    console.log("BAIXA", JSON.stringify(b));
   });
 });

@@ -27,6 +27,8 @@ interface Unidade {
 }
 
 interface Rascunho {
+  /** Preenchido ao editar um vínculo existente. */
+  id?: string;
   estabelecimento: string;
   maquina: string;
   unidade: string;
@@ -57,7 +59,7 @@ export default function Estabelecimentos() {
     try {
       await rpc("conc_salvar_estabelecimento", {
         p_estabelecimento: r.estabelecimento.replace(/\D/g, ""), p_maquina: r.maquina.trim(), p_unidade: r.unidade.trim(),
-        p_confirmado: r.confirmado, p_observacao: r.observacao,
+        p_confirmado: r.confirmado, p_observacao: r.observacao, p_id: r.id ?? null,
       });
       setRascunho(VAZIO);
       setMensagem("Vínculo salvo. Vínculos de venda já gravados não mudam; a próxima conciliação usa o cadastro novo.");
@@ -73,7 +75,7 @@ export default function Estabelecimentos() {
   return (
     <Pagina
       titulo="Estabelecimentos"
-      descricao="Vínculo entre o estabelecimento Cielo (EC) e a unidade do Shift. Os arquivos não trazem um campo comum entre os dois lados, por isso o vínculo é cadastrado aqui e só é usado na conciliação depois de confirmado. Um vínculo por máquina tem precedência sobre o vínculo geral do estabelecimento."
+      descricao="Vínculo entre o estabelecimento Cielo (EC) e a unidade do Shift. Os arquivos não trazem um campo comum entre os dois lados, por isso o vínculo é cadastrado aqui e só é usado na conciliação depois de confirmado. Um vínculo por máquina tem precedência sobre o vínculo geral do estabelecimento. Um EC (ou máquina) pode ter mais de uma unidade: o vínculo pelo código de autorização exige que a unidade da linha do Shift esteja entre as confirmadas; o vínculo pelos atributos só usa EC com uma única unidade."
     >
       {podeOperar && (
         <Card>
@@ -92,7 +94,7 @@ export default function Estabelecimentos() {
                 <Checkbox id="conf" checked={rascunho.confirmado} onCheckedChange={(c) => setRascunho({ ...rascunho, confirmado: c === true })} />
                 <Label htmlFor="conf">Confirmado</Label>
               </div>
-              <Button type="submit" disabled={!valido} className="md:col-span-1">Salvar</Button>
+              <Button type="submit" disabled={!valido} className="md:col-span-1">{rascunho.id ? "Salvar alteração" : "Salvar"}</Button>
             </form>
             {mensagem && <p className="text-sm mt-3" role="status">{mensagem}</p>}
           </CardContent>
@@ -113,7 +115,7 @@ export default function Estabelecimentos() {
                     <TableCell className="text-sm">{c.observacao}</TableCell><TableCell className="text-sm">{formatarDataHora(c.atualizado_em)}</TableCell>
                     {podeOperar && (
                       <TableCell className="text-right space-x-1 whitespace-nowrap">
-                        <Button size="sm" variant="outline" onClick={() => setRascunho({ estabelecimento: c.estabelecimento, maquina: c.maquina, unidade: c.unidade_shift, confirmado: c.confirmado, observacao: c.observacao ?? "" })}>Editar</Button>
+                        <Button size="sm" variant="outline" onClick={() => setRascunho({ id: c.id, estabelecimento: c.estabelecimento, maquina: c.maquina, unidade: c.unidade_shift, confirmado: c.confirmado, observacao: c.observacao ?? "" })}>Editar</Button>
                         <Button size="sm" variant="ghost" onClick={async () => { await rpc("conc_remover_estabelecimento", { p_id: c.id }); await qc.invalidateQueries(); }}>Remover</Button>
                       </TableCell>
                     )}

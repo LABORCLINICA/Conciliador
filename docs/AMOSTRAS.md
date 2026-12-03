@@ -6,6 +6,7 @@ as leem da pasta `CONCILIADOR_AMOSTRAS` (ou de Downloads) e são pulados quando 
 | Amostra | Arquivo | Leiaute | Período pelo conteúdo |
 |---|---|---|---|
 | Shift | `EXPORTACAODADOS_FYv1py1SH0 (1).csv` | CSV `;`, Windows-1252, 5 colunas | vendas de 19/11/2026 |
+| Shift (leiaute novo) | `158710.csv` | CSV `;`, Windows-1252, linha vazia antes do cabeçalho, 6 colunas (com "Numero DOC TED") | vendas de 19/11/2026 (as mesmas 167 linhas) |
 | Vendas Cielo | `Vendas_cielo_hoje_detalhe-20261201-1-1-xlsx.xlsx` | "Detalhado de vendas Cielo", 1 aba, cabeçalho na linha 10, 28 colunas | vendas de 01/12/2026 (até 15:18) |
 | Vendas Cielo (histórico) | `Vendas_cielo_historico_detalhe-20261119-20261119-1-1-xlsx.xlsx` | "Detalhado de vendas Cielo" exportado pela consulta histórica, 47 colunas, filtro com todos os status | vendas de 19/11/2026 (dia inteiro, com Pix) |
 | Recebíveis Cielo | `Recebiveis_cielo_detalhe-20261119-20261119-1-1-xlsx.xlsx` | "Recebíveis Detalhado - Lançamentos", 1 aba, cabeçalho na linha 10, 61 colunas | pagamentos de 19/11/2026; vendas de origem de 19/02 a 19/11/2026 |
@@ -33,6 +34,43 @@ as leem da pasta `CONCILIADOR_AMOSTRAS` (ou de Downloads) e são pulados quando 
 - Bruto + taxa = líquido em todas as linhas.
 - 2 NSU com 5 dígitos: a exportação perdeu o zero à esquerda. O texto é gravado como veio; a chave compara o NSU sem zeros à esquerda.
 - Pix: ID Pix (end-to-end, "E" + ISPB do pagador), TxID "CIELO…" e ID de pagamento Pix.
+
+## Shift com "Numero DOC TED" (03/12/2026)
+
+`158710.csv`: `Data;Descricao;Unidade de coleta;Pagamento;Valor;Numero DOC TED`, 167 linhas, R$ 22.946,06. São as mesmas
+167 linhas do arquivo antigo (mesma chave de identidade, que não inclui o DOC). O leitor aceita os dois cabeçalhos.
+
+O DOC é gravado como texto, como veio (zeros à esquerda e letras preservados). Para cruzar, vazio, "-" e só zeros
+contam como **sem identificador**. Repetições da mesma O.S./pagamento/valor com DOC diferente não têm identidade
+confirmável: não recebem o DOC na reimportação (aviso na prévia).
+
+**Cartão (95 linhas com código).** Cruzado com o Detalhado histórico de 19/11, o DOC é o **código de autorização**
+da Cielo: com data e modalidade iguais, 69 vendas Cielo têm candidato único e a soma das linhas fecha com o bruto;
+**7 delas quitam 2 ou 3 linhas do Shift** (uma O.S. paga em duas linhas com o mesmo cartão, ou O.S. diferentes num
+só pagamento), 1 tem bandeira diferente e 2 têm soma diferente. Uma coincidência isolada com NSU não virou regra.
+
+Regra (`conciliarPorDoc` em `src/lib/conciliacao/motor.ts`), só para cartão:
+- linhas com o mesmo DOC, data, modalidade e unidade formam um grupo;
+- candidato: venda Cielo aprovada com a mesma data, modalidade e autorização, de EC/máquina com de-para
+  **confirmado** para a unidade (um EC pode ter várias unidades: o de-para é EC [+ máquina] × unidade);
+- vincula só com **um único candidato**, soma das linhas = bruto da venda em centavos, sem vínculo já gravado
+  nas linhas, na venda ou em outra linha com o mesmo código, e sem outro grupo disputando a mesma venda;
+- senão fica **pendente** com o motivo (vários candidatos, diferença de valor, EC sem de-para, conflito).
+  Linha cujo código não tem candidato segue a regra por atributos.
+
+**Cobertura no ensaio.** Sem de-para de cartão (como em produção hoje), o código não vincula nada. Com um de-para
+**hipotético** tirado das próprias coincidências (24 pares EC/máquina × unidade; só para medir), 77 das 95 linhas
+vinculam a 69 vendas (76 conciliadas, 1 divergente por bandeira); 4 linhas ficam pendentes por diferença de valor.
+O de-para real precisa ser confirmado pelo Financeiro na tela Estabelecimentos.
+
+**Pix (23 linhas com identificador).** Os valores variam (zeros, "-", 8 dígitos, 32 caracteres) e nenhum é igual a
+ID Pix, TxID, NSU ou autorização dos Pix da Cielo. O identificador é importado e preservado, mas **não** é usado no
+vínculo automático; o Pix segue a regra por atributos.
+
+**Vínculo agrupado.** Uma venda Cielo pode ter várias linhas do Shift (`conc_vinculos.grupo_id`). O banco grava o
+grupo inteiro ou nada e confere a soma; confirmar e desfazer agem no grupo. Em Recebimentos a transação continua com
+um recebimento por parcela e lista todas as O.S.; na Baixa no ERP há uma linha por O.S. e os valores de liquidação
+aparecem só na 1ª linha do grupo, para não somar duas vezes.
 
 ## Identidade dos registros (reimportação sem duplicar)
 

@@ -88,6 +88,17 @@ export function autorizacaoComparavel(aut: string): string {
   return aut.replace(/[^0-9A-Za-z]/g, "").toUpperCase();
 }
 
+/**
+ * "Numero DOC TED" do Shift para cruzamento. O texto original é gravado como veio; aqui, vazio,
+ * hífen e sequências só de zeros contam como ausência (null). Comparável como a autorização Cielo:
+ * alfanumérico maiúsculo, preservando zeros à esquerda.
+ */
+export function docComparavel(doc: string | null | undefined): string | null {
+  const t = autorizacaoComparavel(doc ?? "");
+  if (t === "" || /^0+$/.test(t)) return null;
+  return t;
+}
+
 /** Unidade do Shift comparável ("UNIDADE ELDORADO II - CNES 0394947"). */
 export function unidadeComparavel(unidade: string): string {
   return semAcento(unidade);

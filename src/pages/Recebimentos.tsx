@@ -49,9 +49,10 @@ interface Andamento {
   status_recebimento: string;
 }
 
-function vinculoDe(r: Recebivel) {
+/** Vínculos da transação: um, ou vários quando linhas do Shift quitam juntas a mesma venda Cielo. */
+function vinculosDe(r: Recebivel) {
   const v = r.conc_cielo_transacoes?.conc_vinculos;
-  return Array.isArray(v) ? v[0] ?? null : v ?? null;
+  return (Array.isArray(v) ? v : v ? [v] : []).filter((x) => x.conc_shift_vendas);
 }
 
 export default function Recebimentos() {
@@ -149,7 +150,7 @@ export default function Recebimentos() {
                 </TableRow></TableHeader>
                 <TableBody>
                   {visiveis.map((r) => {
-                    const v = vinculoDe(r);
+                    const vs = vinculosDe(r);
                     const a = r.transacao_id ? andamento.data?.get(r.transacao_id) : undefined;
                     return (
                       <TableRow key={r.id}>
@@ -162,7 +163,7 @@ export default function Recebimentos() {
                         <TableCell className="text-right tabular-nums">{brl(r.taxa)}</TableCell>
                         <TableCell className="text-right tabular-nums">{brl(r.liquido)}</TableCell>
                         <TableCell>{a ? <><Situacao valor={a.status_recebimento} /> <span className="text-xs tabular-nums">{a.parcelas_liquidadas}/{a.total_parcelas}</span></> : "—"}</TableCell>
-                        <TableCell className="text-sm">{v?.conc_shift_vendas ? <>O.S. {v.conc_shift_vendas.os}<div className="text-muted-foreground"><Situacao valor={v.status} /></div></> : <span className="text-muted-foreground">sem vínculo</span>}</TableCell>
+                        <TableCell className="text-sm">{vs.length ? <>{vs.map((v) => <div key={v.conc_shift_vendas!.os + v.conc_shift_vendas!.unidade}>O.S. {v.conc_shift_vendas!.os}</div>)}{vs.length > 1 && <div className="text-xs text-muted-foreground">{vs.length} linhas do Shift, um recebimento</div>}<div className="text-muted-foreground"><Situacao valor={vs[0].status} /></div></> : <span className="text-muted-foreground">sem vínculo</span>}</TableCell>
                       </TableRow>
                     );
                   })}

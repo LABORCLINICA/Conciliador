@@ -30,7 +30,15 @@ interface LinhaBaixa {
   proxima_previsao: string | null;
   status_recebimento: "recebida" | "parcial" | "prevista" | "sem_recebivel";
   origem_vinculo: string;
+  /** Vínculo agrupado: várias linhas do Shift, uma venda Cielo. Liquidação só na linha 1 do grupo. */
+  grupo_id?: string | null;
+  grupo_ordem?: number;
+  grupo_linhas?: number;
+  doc_ted?: string | null;
+  valor_cielo?: string | number;
 }
+
+const num = (v: string | number | null | undefined) => (v == null ? "" : String(v).replace(".", ","));
 
 type Filtro = LinhaBaixa["status_recebimento"] | "todas";
 
@@ -52,11 +60,12 @@ export default function Baixa() {
   function exportar() {
     baixarCsv(
       `baixa-erp-${periodo.de}-a-${periodo.ate}-${filtro}.csv`,
-      ["Data da venda", "O.S.", "Unidade", "Pagamento", "Valor Shift", "Estabelecimento", "NSU", "Autorização", "ID Pix", "Parcelas liquidadas", "Total de parcelas", "Bruto liquidado", "Taxa", "Líquido liquidado", "Última liquidação", "Status do recebimento"],
+      ["Data da venda", "O.S.", "Unidade", "Pagamento", "Valor Shift", "DOC TED", "Estabelecimento", "NSU", "Autorização", "ID Pix", "Parcelas liquidadas", "Total de parcelas", "Bruto liquidado", "Taxa", "Líquido liquidado", "Última liquidação", "Status do recebimento", "Linhas da venda Cielo", "Valor da venda Cielo"],
       visiveis.map((l) => [
-        formatarData(l.data_venda), l.os, l.unidade, l.pagamento, String(l.valor_shift).replace(".", ","), l.estabelecimento, l.nsu, l.autorizacao, l.id_pix,
-        l.parcelas_liquidadas, l.total_parcelas, String(l.bruto_liquidado).replace(".", ","), String(l.taxa_liquidada).replace(".", ","),
-        String(l.liquido_liquidado).replace(".", ","), l.ultima_liquidacao ? formatarData(l.ultima_liquidacao) : "", l.status_recebimento,
+        formatarData(l.data_venda), l.os, l.unidade, l.pagamento, num(l.valor_shift), l.doc_ted ?? "", l.estabelecimento, l.nsu, l.autorizacao, l.id_pix,
+        l.parcelas_liquidadas, l.total_parcelas, num(l.bruto_liquidado), num(l.taxa_liquidada),
+        num(l.liquido_liquidado), l.ultima_liquidacao ? formatarData(l.ultima_liquidacao) : "", l.status_recebimento,
+        l.grupo_linhas ? `${l.grupo_ordem}/${l.grupo_linhas}` : "", num(l.valor_cielo),
       ]),
     );
   }
@@ -64,7 +73,7 @@ export default function Baixa() {
   return (
     <Pagina
       titulo="Baixa no ERP"
-      descricao="Vendas do Shift conciliadas com a Cielo e o andamento do recebimento, para orientar a baixa manual no Shift. A baixa continua manual nesta versão. Vendas parceladas só aparecem como recebidas quando todas as parcelas estão liquidadas."
+      descricao="Vendas do Shift conciliadas com a Cielo e o andamento do recebimento, para orientar a baixa manual no Shift. A baixa continua manual nesta versão. Vendas parceladas só aparecem como recebidas quando todas as parcelas estão liquidadas. Quando várias linhas do Shift quitam a mesma venda Cielo, cada linha aparece uma vez e os valores liquidados aparecem só na primeira."
       acoes={<FiltroPeriodo valor={periodo} onChange={setPeriodo} />}
     >
       {q.isLoading && <Carregando />}
@@ -91,7 +100,7 @@ export default function Baixa() {
                     <TableRow key={l.shift_id}>
                       <TableCell>{formatarData(l.data_venda)}</TableCell>
                       <TableCell className="font-medium">{l.os}</TableCell>
-                      <TableCell className="text-sm">{l.unidade}<div className="text-muted-foreground">{l.pagamento} · EC {l.estabelecimento} · {l.id_pix ? `Pix ${l.id_pix}` : `NSU ${l.nsu}`}</div></TableCell>
+                      <TableCell className="text-sm">{l.unidade}<div className="text-muted-foreground">{l.pagamento} · EC {l.estabelecimento} · {l.id_pix ? `Pix ${l.id_pix}` : `NSU ${l.nsu}`}</div>{l.grupo_id && (l.grupo_linhas ?? 0) > 1 && <div className="text-xs">linha {l.grupo_ordem} de {l.grupo_linhas} da venda Cielo de {brl(l.valor_cielo)}{l.grupo_ordem !== 1 && " · liquidação na linha 1"}</div>}</TableCell>
                       <TableCell className="text-right tabular-nums">{brl(l.valor_shift)}</TableCell>
                       <TableCell className="tabular-nums">{l.parcelas_liquidadas}/{l.total_parcelas}</TableCell>
                       <TableCell className="text-right tabular-nums">{brl(l.bruto_liquidado)}</TableCell>

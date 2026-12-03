@@ -11,7 +11,7 @@
 import { celulaVazia, dataDaCelula, textoDaCelula, valorDaCelula, type Celula } from "./celulas";
 import type { Grade } from "./arquivo";
 import {
-  autorizacaoComparavel, detectarEvento, inteiroOuNulo, interpretarFormaShift, modalidadeCielo,
+  autorizacaoComparavel, detectarEvento, docComparavel, inteiroOuNulo, interpretarFormaShift, modalidadeCielo,
   normalizarBandeira, nsuComparavel, semAcento, unidadeComparavel,
 } from "@/lib/dominio/normalizacao";
 import { NOME_TIPO } from "./tipos";
@@ -21,9 +21,17 @@ import type {
 import type { Centavos } from "@/lib/moeda";
 import { formatarBRL, somarCentavos } from "@/lib/moeda";
 
-/** Colunas que identificam cada leiaute (normalizadas por semAcento). */
-const ASSINATURAS: Record<TipoArquivo, string[]> = {
-  shift_vendas: ["DATA", "DESCRICAO", "UNI. DE COLETA", "PAGAMENTO", "VALOR"],
+/** Colunas do Shift com nomes diferentes conforme a exportação (o primeiro presente vale). */
+const COLUNA_UNIDADE_SHIFT = ["UNI. DE COLETA", "UNIDADE DE COLETA"];
+/** Coluna opcional da exportação nova do Shift (158710.csv, 03/12/2026). */
+const COLUNA_DOC_SHIFT = "NUMERO DOC TED";
+
+/**
+ * Colunas que identificam cada leiaute (normalizadas por semAcento). Uma lista dentro da lista
+ * são nomes alternativos da mesma coluna.
+ */
+const ASSINATURAS: Record<TipoArquivo, (string | string[])[]> = {
+  shift_vendas: ["DATA", "DESCRICAO", COLUNA_UNIDADE_SHIFT, "PAGAMENTO", "VALOR"],
   cielo_vendas: ["DATA DA VENDA", "ESTABELECIMENTO", "VALOR BRUTO", "STATUS DA VENDA", "NSU/DOC"],
   cielo_recebiveis: ["DATA DE PAGAMENTO", "ESTABELECIMENTO", "TIPO DE LANCAMENTO", "VALOR LIQUIDO", "STATUS DE PAGAMENTO"],
 };
@@ -53,7 +61,8 @@ export function localizarCabecalho(grade: Grade): Cabecalho | null {
   for (let i = 0; i < limite; i++) {
     const colunas = mapaColunas(grade.linhas[i]);
     for (const tipo of Object.keys(ASSINATURAS) as TipoArquivo[]) {
-      if (ASSINATURAS[tipo].every((c) => colunas.has(c))) return { tipo, indice: i, colunas };
+      const temTodas = ASSINATURAS[tipo].every((c) => (Array.isArray(c) ? c.some((a) => colunas.has(a)) : colunas.has(c)));
+      if (temTodas) return { tipo, indice: i, colunas };
     }
   }
   return null;
@@ -116,6 +125,8 @@ export function lerShift(grade: Grade, cab: Cabecalho): Leitura<"shift_vendas"> 
   const erros: ErroLinha[] = [];
   const ordinal = contadorOrdinal();
   const formasFora = new Map<string, number>();
+  const colunaUnidade = COLUNA_UNIDADE_SHIFT.find((c) => cab.colunas.has(c))!;
+  const temDoc = cab.colunas.has(COLUNA_DOC_SHIFT);
 
   for (let i = cab.indice + 1; i < grade.linhas.length; i++) {
     const linha = grade.linhas[i];
@@ -126,7 +137,7 @@ export function lerShift(grade: Grade, cab: Cabecalho): Leitura<"shift_vendas"> 
     const data = dataObrigatoria(cel("DATA"), "Data", motivos);
     const valor = valorObrigatorio(cel("VALOR"), "Valor", motivos);
     const descricao = txt("DESCRICAO");
-    const unidade = txt("UNI. DE COLETA");
+    const unidade = txt(colunaUnidade);
     const pagamento = txt("PAGAMENTO");
     if (!unidade) motivos.push("Uni. de coleta vazia");
     if (!pagamento) motivos.push("Pagamento vazio");
@@ -137,14 +148,37 @@ export function lerShift(grade: Grade, cab: Cabecalho): Leitura<"shift_vendas"> 
     const os = /O\.S\.:?\s*([0-9][0-9-]*)/i.exec(descricao)?.[1] ?? "";
     const forma = interpretarFormaShift(pagamento);
     if (forma.modalidade === "outro") formasFora.set(pagamento, (formasFora.get(pagamento) ?? 0) + 1);
+    // A chave não inclui o DOC: a mesma linha reimportada no leiaute novo casa com o lote antigo.
     const base = [data, os || semAcento(descricao), unidadeComparavel(unidade), semAcento(pagamento), valor].join("|");
     registros.push({
       linha: numero, chave: ordinal(base), data_venda: data, os, descricao, unidade, pagamento,
       modalidade: forma.modalidade, bandeira: forma.bandeira, parcelas: forma.parcelas, valor,
+      // Texto como veio (zeros à esquerda, letras, "-"); null = coluna ausente (leiaute antigo).
+      doc_ted: temDoc ? textoDaCelula(cel(COLUNA_DOC_SHIFT)) : null,
+      doc_confirmavel: false,
     });
   }
 
+  // Identidade confirmada para complementar o DOC num registro já gravado: a chave sem o ordinal é
+  // única no arquivo, ou todas as linhas que a repetem têm o mesmo DOC (a ordem não importa).
+  const docsPorBase = new Map<string, Set<string | null>>();
+  for (const r of registros) {
+    const b = r.chave.replace(/\|#\d+$/, "");
+    docsPorBase.set(b, (docsPorBase.get(b) ?? new Set()).add(r.doc_ted));
+  }
+  for (const r of registros) {
+    r.doc_confirmavel = r.doc_ted !== null && docsPorBase.get(r.chave.replace(/\|#\d+$/, ""))!.size === 1;
+  }
+
   const avisos: string[] = [];
+  if (temDoc) {
+    const cartaoComDoc = registros.filter((r) => (r.modalidade === "credito" || r.modalidade === "debito") && docComparavel(r.doc_ted)).length;
+    const pixComDoc = registros.filter((r) => r.modalidade === "pix" && docComparavel(r.doc_ted)).length;
+    avisos.push(`Numero DOC TED: ${cartaoComDoc} linha(s) de cartão com código (cruzado com a autorização Cielo).`);
+    if (pixComDoc) avisos.push(`Numero DOC TED: ${pixComDoc} linha(s) de Pix com identificador, gravado mas sem uso no vínculo automático (não há campo Cielo equivalente comprovado).`);
+    const naoConfirmaveis = registros.filter((r) => r.doc_ted !== null && !r.doc_confirmavel).length;
+    if (naoConfirmaveis) avisos.push(`${naoConfirmaveis} linha(s) repetidas com DOC diferente: se já existirem de um arquivo anterior, o DOC não é complementado.`);
+  }
   const dinheiro = registros.filter((r) => r.modalidade === "dinheiro").length;
   if (dinheiro) avisos.push(`${dinheiro} pagamento(s) em dinheiro: importados, mas fora da conciliação com a Cielo.`);
   for (const [forma, n] of formasFora) {

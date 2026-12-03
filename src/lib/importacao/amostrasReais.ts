@@ -13,6 +13,8 @@ export const AMOSTRAS = {
   recebiveis: "Recebiveis_cielo_detalhe-20261119-20261119-1-1-xlsx.xlsx",
   /** Exportação histórica do Detalhado de vendas, 19/11/2026, com todos os status e Pix. */
   vendasHistorico: "Vendas_cielo_historico_detalhe-20261119-20261119-1-1-xlsx.xlsx",
+  /** Shift no leiaute novo (linha vazia inicial, "Unidade de coleta", "Numero DOC TED"), mesmo dia 19/11. */
+  shiftDoc: "158710.csv",
 } as const;
 
 const PASTA = process.env.CONCILIADOR_AMOSTRAS ?? join(homedir(), "Downloads");
@@ -31,3 +33,4 @@ export function lerAmostra(nome: keyof typeof AMOSTRAS): { nome: string; conteud
 
 export const temAmostras = Boolean(caminhoAmostra("shift") && caminhoAmostra("vendas") && caminhoAmostra("recebiveis"));
 export const temVendasHistorico = Boolean(caminhoAmostra("vendasHistorico"));
+export const temShiftDoc = Boolean(caminhoAmostra("shiftDoc"));

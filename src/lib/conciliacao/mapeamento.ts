@@ -11,6 +11,7 @@ export interface LinhaShift {
   bandeira: string;
   parcelas: number;
   valor: number | string;
+  doc_ted?: string | null;
 }
 
 export interface LinhaTransacao {
@@ -24,6 +25,7 @@ export interface LinhaTransacao {
   valor: number | string;
   status_venda: string | null;
   evento: string | null;
+  autorizacao?: string | null;
 }
 
 export interface LinhaEstabelecimento {
@@ -36,7 +38,7 @@ export interface LinhaEstabelecimento {
 export function vendaShiftDaLinha(l: LinhaShift): VendaShift {
   return {
     id: l.id, data_venda: l.data_venda, unidade: l.unidade, modalidade: l.modalidade as Modalidade,
-    bandeira: l.bandeira, parcelas: l.parcelas, valor: paraCentavos(l.valor),
+    bandeira: l.bandeira, parcelas: l.parcelas, valor: paraCentavos(l.valor), doc_ted: l.doc_ted ?? null,
   };
 }
 
@@ -44,7 +46,7 @@ export function transacaoDaLinha(l: LinhaTransacao): TransacaoCielo {
   return {
     id: l.id, estabelecimento: l.estabelecimento, maquina: l.maquina, data_venda: l.data_venda,
     modalidade: l.modalidade as Modalidade, bandeira: l.bandeira, parcelas: l.parcelas, valor: paraCentavos(l.valor),
-    status_venda: l.status_venda, evento: l.evento,
+    status_venda: l.status_venda, evento: l.evento, autorizacao: l.autorizacao ?? null,
   };
 }
 

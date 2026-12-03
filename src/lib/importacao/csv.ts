@@ -14,7 +14,8 @@ export function detectarSeparador(primeiraLinha: string): ";" | "," {
 
 export function lerCsv(texto: string, separador?: ";" | ","): string[][] {
   const conteudo = texto.replace(/^\uFEFF/, "");
-  const sep = separador ?? detectarSeparador(conteudo.split(/\r?\n/, 1)[0] ?? "");
+  // Primeira linha com conteúdo: a exportação nova do Shift começa com uma linha vazia.
+  const sep = separador ?? detectarSeparador(conteudo.split(/\r?\n/).find((l) => l.trim() !== "") ?? "");
   const linhas: string[][] = [];
   let linha: string[] = [];
   let campo = "";

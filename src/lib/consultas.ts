@@ -55,6 +55,12 @@ export interface LinhaShiftView {
   autorizacao: string | null;
   id_pix: string | null;
   status_recebimento: string | null;
+  /** "Numero DOC TED" como veio; null no leiaute antigo. */
+  doc_ted?: string | null;
+  grupo_id?: string | null;
+  grupo_linhas?: number | null;
+  grupo_valor?: string | number | null;
+  valor_cielo?: string | number | null;
 }
 
 export interface LinhaTransacaoView {
@@ -92,6 +98,9 @@ export interface LinhaTransacaoView {
   ultima_liquidacao: string | null;
   proxima_previsao: string | null;
   status_recebimento: string | null;
+  grupo_id?: string | null;
+  /** Linhas do Shift vinculadas (mais de uma = vínculo agrupado). */
+  shift_ids?: string[];
 }
 
 export interface LinhaEstabelecimentoCadastro {

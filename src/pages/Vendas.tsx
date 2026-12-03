@@ -7,7 +7,9 @@ import { Carregando, DialogoMotivo, Falha, FiltroPeriodo, Indicador, Pagina, Sit
 import { brl, periodoPadrao } from "@/lib/formato";
 import { useAcesso } from "@/hooks/useAcesso";
 import { buscarEstabelecimentos, buscarShift, buscarTransacoes, rpc, type LinhaShiftView, type LinhaTransacaoView, type Periodo } from "@/lib/consultas";
-import { conciliar } from "@/lib/conciliacao/motor";
+import { CRITERIO_DOC, conciliar, type Proposta } from "@/lib/conciliacao/motor";
+import { docComparavel } from "@/lib/dominio/normalizacao";
+import { formatarBRL, paraCentavos } from "@/lib/moeda";
 import { transacaoDaLinha, vendaShiftDaLinha, vinculoDaLinha } from "@/lib/conciliacao/mapeamento";
 import { formatarData } from "@/lib/datas";
 import { OcorrenciasCielo } from "./OcorrenciasCielo";
@@ -25,7 +27,31 @@ function DadosShift({ s }: { s: LinhaShiftView }) {
   return (
     <div className="text-sm">
       <div className="font-medium">{formatarData(s.data_venda)} · O.S. {s.os || "—"} · <span className="tabular-nums">{brl(s.valor)}</span></div>
-      <div className="text-muted-foreground">{s.unidade} · {s.pagamento}</div>
+      <div className="text-muted-foreground">
+        {s.unidade} · {s.pagamento}
+        {s.doc_ted != null && s.doc_ted !== "" && <> · DOC {s.doc_ted}{!docComparavel(s.doc_ted) && " (sem identificador)"}</>}
+      </div>
+    </div>
+  );
+}
+
+/** Proposta avulsa ou grupo de linhas do Shift que quitam a mesma venda Cielo. */
+function agruparPropostas(propostas: Proposta[]): Proposta[][] {
+  const blocos = new Map<string, Proposta[]>();
+  for (const p of propostas) {
+    const k = p.grupo ?? `avulsa:${p.shift_id}`;
+    blocos.set(k, [...(blocos.get(k) ?? []), p]);
+  }
+  return [...blocos.values()];
+}
+
+function ComposicaoGrupo({ linhas, valorCielo }: { linhas: LinhaShiftView[]; valorCielo: string | number | null | undefined }) {
+  const soma = linhas.reduce((t, l) => t + paraCentavos(l.valor), 0);
+  const cielo = valorCielo == null ? null : paraCentavos(valorCielo);
+  return (
+    <div className="text-xs mt-1 rounded border border-dashed p-1.5" data-testid="composicao-grupo">
+      Vínculo agrupado: {linhas.length} linhas do Shift ({linhas.map((l) => `O.S. ${l.os || "—"} ${brl(l.valor)}`).join(" + ")}) = {formatarBRL(soma)}
+      {cielo !== null && <> · venda Cielo {formatarBRL(cielo)}{cielo === soma ? " ✓" : " (diferente)"}</>}
     </div>
   );
 }
@@ -62,13 +88,17 @@ export default function Vendas() {
     if (!shift.data || !trans.data || !est.data) return null;
     const porShift = new Map(shift.data.map((s) => [s.id, s]));
     const porTrans = new Map(trans.data.map((t) => [t.id, t]));
+    const porGrupo = new Map<string, LinhaShiftView[]>();
+    for (const s of shift.data) if (s.grupo_id) porGrupo.set(s.grupo_id, [...(porGrupo.get(s.grupo_id) ?? []), s]);
     const resultado = conciliar(
       shift.data.filter((s) => !s.vinculo_id).map(vendaShiftDaLinha),
       trans.data.filter((t) => !t.vinculo_id).map(transacaoDaLinha),
       est.data.map(vinculoDaLinha),
+      // Já vinculados: só para a regra do DOC detectar conflito.
+      { shift: shift.data.filter((s) => s.vinculo_id).map(vendaShiftDaLinha), transacoes: trans.data.filter((t) => t.vinculo_id).map(transacaoDaLinha) },
     );
     return {
-      porShift, porTrans, resultado,
+      porShift, porTrans, porGrupo, resultado, blocos: agruparPropostas(resultado.propostas),
       conciliadas: shift.data.filter((s) => s.status_conciliacao === "conciliada"),
       divergentes: shift.data.filter((s) => s.status_conciliacao === "divergente"),
       ocorrencias: trans.data.filter((t) => t.fonte_vendas && categoriaDoStatus(t.status_venda) !== "aprovada").length,
@@ -89,7 +119,7 @@ export default function Vendas() {
 
   const gravarPropostas = () => executar(async () => {
     const r = await rpc<{ gravados: number; ignorados: number }>("conc_gravar_vinculos", { p_vinculos: dados!.resultado.propostas });
-    return `${r.gravados} vínculo(s) gravado(s)${r.ignorados ? `; ${r.ignorados} ignorado(s) porque um dos lados já tinha vínculo` : ""}.`;
+    return `${r.gravados} vínculo(s) gravado(s)${r.ignorados ? `; ${r.ignorados} ignorado(s): um dos lados já tinha vínculo ou o grupo não fechou com a venda Cielo` : ""}.`;
   });
 
   const carregando = shift.isLoading || trans.isLoading || est.isLoading;
@@ -109,7 +139,7 @@ export default function Vendas() {
           <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-2">
             <Indicador titulo="Conciliadas" valor={dados.conciliadas.length} ativo={aba === "conciliadas"} onClick={() => setAba("conciliadas")} />
             <Indicador titulo="Divergências" valor={dados.divergentes.length} detalhe="gravadas, a conferir" ativo={aba === "divergentes"} onClick={() => setAba("divergentes")} />
-            <Indicador titulo="Novos vínculos" valor={r.propostas.length} detalhe="calculados, não gravados" ativo={aba === "propostas"} onClick={() => setAba("propostas")} />
+            <Indicador titulo="Novos vínculos" valor={r.propostas.length} detalhe={dados.blocos.length !== r.propostas.length ? `${dados.blocos.length} venda(s) Cielo; calculados, não gravados` : "calculados, não gravados"} ativo={aba === "propostas"} onClick={() => setAba("propostas")} />
             <Indicador titulo="Pendentes" valor={r.pendentes.length} detalhe="vários candidatos" ativo={aba === "pendentes"} onClick={() => setAba("pendentes")} />
             <Indicador titulo="Shift sem par" valor={r.semCorrespondenciaShift.length} ativo={aba === "sem_shift"} onClick={() => setAba("sem_shift")} />
             <Indicador titulo="Cielo sem par" valor={r.semCorrespondenciaCielo.length} ativo={aba === "sem_cielo"} onClick={() => setAba("sem_cielo")} />
@@ -129,13 +159,25 @@ export default function Vendas() {
                   <Table>
                     <TableHeader><TableRow><TableHead>Shift</TableHead><TableHead>Cielo</TableHead><TableHead>Resultado</TableHead></TableRow></TableHeader>
                     <TableBody>
-                      {r.propostas.map((p) => (
-                        <TableRow key={p.shift_id}>
-                          <TableCell><DadosShift s={dados.porShift.get(p.shift_id)!} /></TableCell>
-                          <TableCell><DadosCielo t={dados.porTrans.get(p.transacao_id)!} /></TableCell>
-                          <TableCell><Situacao valor={p.status} />{p.diferencas.map((d) => <div key={d} className="text-xs text-amber-800 mt-1">{d}</div>)}</TableCell>
-                        </TableRow>
-                      ))}
+                      {dados.blocos.map((bloco) => {
+                        const p = bloco[0];
+                        const t = dados.porTrans.get(p.transacao_id)!;
+                        const linhas = bloco.map((x) => dados.porShift.get(x.shift_id)!);
+                        return (
+                          <TableRow key={p.grupo ?? p.shift_id}>
+                            <TableCell className="space-y-2">
+                              {linhas.map((l) => <DadosShift key={l.id} s={l} />)}
+                              {bloco.length > 1 && <ComposicaoGrupo linhas={linhas} valorCielo={t.valor} />}
+                            </TableCell>
+                            <TableCell><DadosCielo t={t} /></TableCell>
+                            <TableCell>
+                              <Situacao valor={p.status} />
+                              <div className="text-xs text-muted-foreground mt-1">{p.criterio === CRITERIO_DOC ? "pelo código de autorização (DOC TED)" : "pelos atributos"}</div>
+                              {p.diferencas.map((d) => <div key={d} className="text-xs text-amber-800 mt-1">{d}</div>)}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
                       {r.propostas.length === 0 && <TableRow><TableCell colSpan={3} className="text-muted-foreground">Nenhum vínculo novo no período.</TableCell></TableRow>}
                     </TableBody>
                   </Table>
@@ -156,6 +198,7 @@ export default function Vendas() {
                             <Situacao valor={s.status_conciliacao} /> <span className="text-muted-foreground">{s.origem_vinculo === "manual" ? "manual" : "automático"}</span>
                             {(s.diferencas ?? []).map((d) => <div key={d} className="text-amber-800 mt-1">{d}</div>)}
                             {s.origem_vinculo === "manual" && <div className="text-muted-foreground mt-1">{s.criterio}</div>}
+                            {s.grupo_id && <ComposicaoGrupo linhas={dados.porGrupo.get(s.grupo_id) ?? [s]} valorCielo={s.valor_cielo} />}
                           </TableCell>
                           <TableCell><Situacao valor={s.status_recebimento} /></TableCell>
                           {podeOperar && (
@@ -228,7 +271,7 @@ export default function Vendas() {
       <DialogoMotivo
         aberto={dialogo?.tipo === "desfazer"}
         titulo="Desfazer vínculo"
-        descricao="O vínculo vai para o histórico e os dois registros voltam para a conciliação."
+        descricao="O vínculo vai para o histórico e os registros voltam para a conciliação. Num vínculo agrupado, todas as linhas do Shift do grupo são desfeitas juntas."
         rotuloBotao="Desfazer"
         onFechar={() => setDialogo(null)}
         onConfirmar={(motivo) => dialogo?.tipo === "desfazer" && executar(async () => { await rpc("conc_desfazer_vinculo", { p_id: dialogo.vinculo, p_motivo: motivo }); return "Vínculo desfeito."; })}
