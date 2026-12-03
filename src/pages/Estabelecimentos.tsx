@@ -75,7 +75,7 @@ export default function Estabelecimentos() {
   return (
     <Pagina
       titulo="Estabelecimentos"
-      descricao="Vínculo entre o estabelecimento Cielo (EC) e a unidade do Shift. Os arquivos não trazem um campo comum entre os dois lados, por isso o vínculo é cadastrado aqui e só é usado na conciliação depois de confirmado. Um vínculo por máquina tem precedência sobre o vínculo geral do estabelecimento. Um EC (ou máquina) pode ter mais de uma unidade: o vínculo pelo código de autorização exige que a unidade da linha do Shift esteja entre as confirmadas; o vínculo pelos atributos só usa EC com uma única unidade."
+      descricao="Vínculo entre o estabelecimento Cielo (EC) e a unidade do Shift. Os arquivos não trazem um campo comum entre os dois lados, por isso o vínculo é cadastrado aqui e só é usado na conciliação depois de confirmado. Um vínculo por máquina tem precedência sobre o vínculo geral do estabelecimento. Um EC (ou máquina) pode ter mais de uma unidade: o vínculo pelos atributos só usa EC com uma única unidade. O vínculo pelo código de autorização (DOC TED) não depende deste cadastro; quando há vínculo confirmado sem a unidade da linha, ele sai como divergência a conferir."
     >
       {podeOperar && (
         <Card>

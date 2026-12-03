@@ -49,19 +49,22 @@ da Cielo: com data e modalidade iguais, 69 vendas Cielo têm candidato único e 
 **7 delas quitam 2 ou 3 linhas do Shift** (uma O.S. paga em duas linhas com o mesmo cartão, ou O.S. diferentes num
 só pagamento), 1 tem bandeira diferente e 2 têm soma diferente. Uma coincidência isolada com NSU não virou regra.
 
-Regra (`conciliarPorDoc` em `src/lib/conciliacao/motor.ts`), só para cartão:
-- linhas com o mesmo DOC, data, modalidade e unidade formam um grupo;
-- candidato: venda Cielo aprovada com a mesma data, modalidade e autorização, de EC/máquina com de-para
-  **confirmado** para a unidade (um EC pode ter várias unidades: o de-para é EC [+ máquina] × unidade);
-- vincula só com **um único candidato**, soma das linhas = bruto da venda em centavos, sem vínculo já gravado
-  nas linhas, na venda ou em outra linha com o mesmo código, e sem outro grupo disputando a mesma venda;
-- senão fica **pendente** com o motivo (vários candidatos, diferença de valor, EC sem de-para, conflito).
-  Linha cujo código não tem candidato segue a regra por atributos.
+Regra (`conciliarPorDoc` em `src/lib/conciliacao/motor.ts`), só para cartão (revista em 03/12/2026):
+- linhas com o mesmo DOC e a mesma data formam o conjunto do código;
+- candidato: venda Cielo aprovada (cartão) com a mesma data e o mesmo código de autorização;
+- vincula só com **um único candidato** e **um único grupo** de linhas cuja soma é igual ao bruto em centavos
+  (todas as linhas do código, ou as de uma só unidade; as demais linhas do código ficam pendentes), sem vínculo
+  já gravado nas linhas, na venda ou em outra linha com o mesmo código;
+- **o de-para EC → unidade não é exigido.** Se existir de-para confirmado que não inclui a unidade da linha, ou se
+  modalidade, bandeira ou parcelas diferirem, o vínculo sai **divergente** (a conferir);
+- senão fica **pendente** com o motivo (vários candidatos, mais de um grupo válido, diferença de valor, conflito).
+  Linha cujo código não tem candidato segue a regra por atributos (que continua exigindo de-para confirmado).
 
-**Cobertura no ensaio.** Sem de-para de cartão (como em produção hoje), o código não vincula nada. Com um de-para
-**hipotético** tirado das próprias coincidências (24 pares EC/máquina × unidade; só para medir), 77 das 95 linhas
-vinculam a 69 vendas (76 conciliadas, 1 divergente por bandeira); 4 linhas ficam pendentes por diferença de valor.
-O de-para real precisa ser confirmado pelo Financeiro na tela Estabelecimentos.
+**Cobertura no ensaio, sem nenhum de-para (como em produção hoje):** 80 das 95 linhas vinculam pelo código a 71
+vendas Cielo (8 vendas quitam 2 ou 3 linhas): 78 conciliadas e 2 divergentes. Um grupo de 2 linhas fica pendente
+por diferença de valor. O caso real conferido (19/11, DOC = autorização, bruto R$ 50,20, EC sem de-para) sai de
+"Pendentes" e vincula como conciliada; o teste o confere quando `CONCILIADOR_CASO_REAL` está definida, sem versionar
+os identificadores.
 
 **Pix (23 linhas com identificador).** Os valores variam (zeros, "-", 8 dígitos, 32 caracteres) e nenhum é igual a
 ID Pix, TxID, NSU ou autorização dos Pix da Cielo. O identificador é importado e preservado, mas **não** é usado no
@@ -97,7 +100,7 @@ Os débitos pagos em 19/11 são de vendas de 18/11, e as parcelas são de vendas
 ## Vínculo estabelecimento × unidade
 
 Os arquivos não têm campo comum entre unidade do Shift e EC da Cielo, e o banco não tem esse cadastro (`public.unidades` não guarda CNPJ nem EC). Por isso:
-- o vínculo é cadastrado na tela Estabelecimentos (EC, opcionalmente por máquina) e só concilia depois de **confirmado**;
+- o vínculo é cadastrado na tela Estabelecimentos (EC, opcionalmente por máquina) e só é usado pela regra por atributos depois de **confirmado**; a regra do código de autorização não depende dele;
 - o caso real dos 2 Pix indica EC 3004441413 → Eldorado II (CNPJ de destino …0003-18), mas isso é **hipótese**, usada apenas no ensaio.
 
 ## Ocorrências da Cielo ("Status da venda")

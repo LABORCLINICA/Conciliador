@@ -57,7 +57,7 @@ describe("regra do código de autorização (sintético)", () => {
     const r = conciliar([s1, s2], [t1, t2], DEPARA);
     expect(r.propostas).toEqual([]);
     expect(r.pendentes.map((p) => p.shift_id)).toEqual([s1.id, s2.id]);
-    expect(r.pendentes[0].motivo).toMatch(/2 vendas Cielo com o mesmo código/);
+    expect(r.pendentes[0].motivo).toMatch(/2 vendas Cielo com o mesmo código de autorização e data/);
     expect(r.pendentes[0].candidatos).toEqual([t1.id, t2.id]);
     expect(r.semCorrespondenciaCielo.map((x) => x.motivo)).toEqual(["pendente", "pendente"]);
   });
@@ -70,44 +70,56 @@ describe("regra do código de autorização (sintético)", () => {
     expect(r.pendentes[0].motivo).toMatch(/2 linha\(s\) somando R\$ 114,50 × venda Cielo de R\$ 115,00 \(diferença de R\$ -0,50\)/);
   });
 
-  it("EC sem de-para confirmado → pendente (não cai na regra por atributos)", () => {
-    const s = shift({ valor: 11500 });
-    const t = cielo({ estabelecimento: EC_SEM });
-    const naoConfirmado: VinculoEstabelecimento[] = [...DEPARA, { estabelecimento: EC_SEM, maquina: "", unidade: UNI_A, confirmado: false }];
-    const r = conciliar([s], [t], naoConfirmado);
-    expect(r.propostas).toEqual([]);
-    expect(r.pendentes).toEqual([expect.objectContaining({ shift_id: s.id, candidatos: [t.id] })]);
-    expect(r.pendentes[0].motivo).toMatch(/EC 1000000009 sem de-para confirmado/);
+  it("sem de-para do EC (nenhum ou só não confirmado): o código, a data e o valor bastam para vincular", () => {
+    const s = shift({ valor: 5020 });
+    const t = cielo({ estabelecimento: EC_SEM, valor: 5020 });
+    for (const depara of [[], [{ estabelecimento: EC_SEM, maquina: "", unidade: UNI_B, confirmado: false }]] as VinculoEstabelecimento[][]) {
+      const r = conciliar([s], [t], depara);
+      expect(r.propostas).toEqual([{ shift_id: s.id, transacao_id: t.id, status: "conciliada", criterio: CRITERIO_DOC, diferencas: [], grupo: undefined }]);
+      expect(r.pendentes).toEqual([]);
+      expect(r.semCorrespondenciaCielo).toEqual([]);
+    }
   });
 
-  it("unidade fora das confirmadas do EC: o código não vincula; a linha segue para a regra por atributos", () => {
+  it("de-para confirmado que não inclui a unidade da linha: vínculo divergente (a conferir), não pendente", () => {
     const soA: VinculoEstabelecimento[] = [{ estabelecimento: EC, maquina: "", unidade: UNI_A, confirmado: true }];
     const s = shift({ unidade: UNI_B, valor: 11500 });
     const r = conciliar([s], [cielo({})], soA);
-    expect(r.propostas).toEqual([]);
-    expect(r.pendentes).toEqual([]);
-    expect(r.semCorrespondenciaShift).toEqual([s.id]);
+    expect(r.propostas).toEqual([expect.objectContaining({ shift_id: s.id, status: "divergente", criterio: CRITERIO_DOC })]);
+    expect(r.propostas[0].diferencas).toEqual([`unidade: ${UNI_B} fora do de-para confirmado do EC ${EC}`]);
   });
 
-  it("conflito com vínculo já gravado (venda Cielo ou outra linha com o mesmo DOC) → pendente", () => {
-    const s = shift({ valor: 11500 });
-    const t = cielo({});
-    const jaT = conciliar([s], [], DEPARA, { shift: [], transacoes: [t] });
-    expect(jaT.pendentes).toEqual([expect.objectContaining({ shift_id: s.id })]);
-    expect(jaT.pendentes[0].motivo).toMatch(/conflito com vínculo já gravado/);
-    const outraLinha = shift({ valor: 2550 });
-    const jaS = conciliar([shift({ valor: 8950 })], [cielo({ valor: 8950 })], DEPARA, { shift: [outraLinha], transacoes: [] });
-    expect(jaS.propostas).toEqual([]);
-    expect(jaS.pendentes[0].motivo).toMatch(/conflito/);
-  });
-
-  it("uma venda Cielo disputada por dois grupos (unidades diferentes do mesmo EC) → pendente para os dois", () => {
+  it("mesmo código em duas unidades e cada uma fecha sozinha com a venda: dois grupos válidos → pendente", () => {
     const sa = shift({ unidade: UNI_A, valor: 11500 });
     const sb = shift({ unidade: UNI_B, valor: 11500 });
-    const r = conciliar([sa, sb], [cielo({})], DEPARA);
+    const r = conciliar([sa, sb], [cielo({})], []);
     expect(r.propostas).toEqual([]);
     expect(r.pendentes.map((p) => p.shift_id)).toEqual([sa.id, sb.id]);
-    expect(r.pendentes[0].motivo).toMatch(/também casa com outro grupo/);
+    expect(r.pendentes[0].motivo).toMatch(/mais de um grupo de linhas fecha com a venda Cielo de R\$ 115,00/);
+  });
+
+  it("mesmo código em duas unidades: só as linhas de uma unidade fecham → vínculo dessas; a outra linha fica pendente", () => {
+    const a1 = shift({ unidade: UNI_A, valor: 2550 });
+    const a2 = shift({ unidade: UNI_A, valor: 8950 });
+    const b = shift({ unidade: UNI_B, valor: 4000 });
+    const t = cielo({});
+    const r = conciliar([a1, a2, b], [t], []);
+    expect(r.propostas.map((p) => [p.shift_id, p.grupo])).toEqual([[a1.id, `doc:${t.id}`], [a2.id, `doc:${t.id}`]]);
+    expect(r.pendentes).toEqual([expect.objectContaining({ shift_id: b.id, candidatos: [t.id] })]);
+    expect(r.pendentes[0].motivo).toMatch(/fecha com 2 linha\(s\) de outra unidade/);
+  });
+
+  it("linhas de unidades diferentes cuja soma fecha com a venda: um vínculo agrupado", () => {
+    const sa = shift({ unidade: UNI_A, valor: 2550 });
+    const sb = shift({ unidade: UNI_B, valor: 8950 });
+    const r = conciliar([sa, sb], [cielo({})], []);
+    expect(r.propostas.map((p) => p.shift_id)).toEqual([sa.id, sb.id]);
+    expect(r.pendentes).toEqual([]);
+  });
+
+  it("modalidade diferente com o mesmo código, data e valor: divergente", () => {
+    const r = conciliar([shift({ valor: 11500, modalidade: "credito" })], [cielo({})], []);
+    expect(r.propostas[0]).toMatchObject({ status: "divergente", criterio: CRITERIO_DOC, diferencas: ["modalidade: Shift crédito × Cielo débito"] });
   });
 
   it("bandeira diferente com o mesmo código e valor: vínculo divergente (a conferir), não conciliado", () => {

@@ -3,13 +3,15 @@
  *
  * 1. Código de autorização (cartão). A exportação nova do Shift traz "Numero DOC TED"; no cartão ele
  *    coincide com o código de autorização da Cielo (amostras de 19/11/2026). As linhas do Shift com o
- *    mesmo DOC, data, modalidade e unidade formam um grupo (uma venda Cielo pode quitar várias linhas).
+ *    mesmo DOC e data formam o conjunto do código (uma venda Cielo pode quitar várias linhas).
  *    Vínculo automático só com:
- *      - uma única venda Cielo com a mesma data, modalidade e autorização;
- *      - unidade do Shift entre as unidades CONFIRMADAS do EC (ou EC + máquina) dessa venda;
- *      - soma do grupo igual ao valor bruto da venda, em centavos;
+ *      - uma única venda Cielo aprovada com a mesma data e autorização;
+ *      - um único grupo de linhas (todas as do código, ou as de uma só unidade) cuja soma é igual ao
+ *        valor bruto da venda, em centavos;
  *      - nenhum vínculo já gravado na venda Cielo ou em linhas do Shift com o mesmo DOC.
- *    Mais de um candidato, soma diferente, EC sem de-para confirmado ou conflito → pendente.
+ *    O de-para EC → unidade NÃO é exigido. Se houver de-para confirmado sem a unidade da linha, ou
+ *    modalidade, bandeira ou parcelas diferentes, o vínculo sai divergente (a conferir).
+ *    Mais de um candidato, mais de um grupo válido, soma diferente ou conflito → pendente.
  *    O DOC do Pix não é usado (nenhum campo Cielo equivalente comprovado) e o NSU nunca é usado.
  *
  * 2. Atributos (arquivos sem DOC, Pix, e linhas cujo DOC não acha autorização): data + unidade (por
@@ -98,7 +100,7 @@ export const CRITERIO_AUTOMATICO =
 export const CRITERIO_DIVERGENTE =
   "data, unidade (estabelecimento confirmado) e valor bruto iguais, candidato único nos dois lados, com diferença de forma de pagamento";
 export const CRITERIO_DOC =
-  "Numero DOC TED do Shift = código de autorização Cielo; data, modalidade e unidade (EC confirmado) compatíveis; soma das linhas = valor bruto; candidato único";
+  "Numero DOC TED do Shift = código de autorização Cielo; mesma data; soma das linhas = valor bruto; candidato e grupo únicos";
 
 const NOME_MODALIDADE: Record<Modalidade, string> = {
   credito: "crédito", debito: "débito", pix: "Pix", dinheiro: "dinheiro", outro: "outra",
@@ -156,7 +158,16 @@ interface ResultadoDoc {
   tPendentes: Set<string>;
 }
 
-/** Regra 1: código de autorização (DOC TED) nas vendas de cartão. */
+/**
+ * Regra 1: código de autorização (DOC TED) nas vendas de cartão.
+ *
+ * Linhas do Shift com o mesmo DOC e a mesma data formam o conjunto do código; a venda Cielo candidata é a
+ * aprovada (cartão) com a mesma data e o mesmo código de autorização. Vincula quando há uma única venda
+ * candidata e um único grupo de linhas cuja soma é igual ao bruto em centavos: todas as linhas do código,
+ * ou as de uma única unidade (as demais linhas do código ficam pendentes). O de-para EC → unidade não é exigido; quando existe confirmado e não inclui
+ * a unidade da linha, o vínculo sai divergente (a conferir). Modalidade, bandeira ou parcelas diferentes
+ * também tornam o vínculo divergente.
+ */
 function conciliarPorDoc(
   shifts: readonly VendaShift[],
   elegiveis: readonly TransacaoCielo[],
@@ -164,13 +175,13 @@ function conciliarPorDoc(
   ja: JaVinculados,
 ): ResultadoDoc {
   const r: ResultadoDoc = { propostas: [], pendentes: [], shiftsTratadas: new Set(), tUsadas: new Set(), tPendentes: new Set() };
-  const chaveT = (data: string, mod: string, aut: string) => `${data}|${mod}|${aut}`;
+  const chave = (data: string, codigo: string) => `${data}|${codigo}`;
   const indexar = (ts: readonly TransacaoCielo[]) => {
     const m = new Map<string, TransacaoCielo[]>();
     for (const t of ts) {
       const aut = autorizacaoComparavel(t.autorizacao ?? "");
       if (!aut || !MODALIDADES_DOC.includes(t.modalidade)) continue;
-      const k = chaveT(t.data_venda, t.modalidade, aut);
+      const k = chave(t.data_venda, aut);
       m.set(k, [...(m.get(k) ?? []), t]);
     }
     return m;
@@ -178,68 +189,79 @@ function conciliarPorDoc(
   const porAut = indexar(elegiveis);
   const porAutVinculadas = indexar(ja.transacoes);
 
-  // Grupos de linhas do Shift: data + modalidade + unidade + DOC.
   const grupos = new Map<string, VendaShift[]>();
-  const chaveG = (s: VendaShift, doc: string) => `${s.data_venda}|${s.modalidade}|${unidadeComparavel(s.unidade)}|${doc}`;
   for (const s of shifts) {
     const doc = docComparavel(s.doc_ted);
     if (!doc || !MODALIDADES_DOC.includes(s.modalidade)) continue;
-    const k = chaveG(s, doc);
+    const k = chave(s.data_venda, doc);
     grupos.set(k, [...(grupos.get(k) ?? []), s]);
   }
-  const gruposVinculados = new Set<string>();
+  const codigosVinculados = new Set<string>();
   for (const s of ja.shift) {
     const doc = docComparavel(s.doc_ted);
-    if (doc && MODALIDADES_DOC.includes(s.modalidade)) gruposVinculados.add(chaveG(s, doc));
+    if (doc && MODALIDADES_DOC.includes(s.modalidade)) codigosVinculados.add(chave(s.data_venda, doc));
   }
 
-  type Decisao = { linhas: VendaShift[]; t?: TransacaoCielo; motivo?: string; candidatos: TransacaoCielo[]; chave: string };
-  const decisoes: Decisao[] = [];
-  for (const [chave, linhas] of grupos) {
-    const [data, mod, unidade, doc] = chave.split("|");
-    const cands = porAut.get(chaveT(data, mod, doc)) ?? [];
-    const candsVinc = (porAutVinculadas.get(chaveT(data, mod, doc)) ?? [])
-      .filter((t) => { const u = unidadesDaTransacao(t, vinculos); return u.length === 0 || u.includes(unidade); });
-    const compat = cands.filter((t) => unidadesDaTransacao(t, vinculos).includes(unidade));
-    const semDePara = cands.filter((t) => unidadesDaTransacao(t, vinculos).length === 0);
-    const relevantes = [...compat, ...semDePara];
-    if (relevantes.length === 0 && candsVinc.length === 0) continue; // sem autorização compatível: regra por atributos
-    const soma = linhas.reduce((s, l) => s + l.valor, 0);
+  const pendente = (linhas: readonly VendaShift[], cands: readonly TransacaoCielo[], motivo: string, k: string) => {
+    for (const s of linhas) r.pendentes.push({ shift_id: s.id, candidatos: cands.map((t) => t.id), motivo, grupo: `doc:${k}` });
+    cands.forEach((t) => r.tPendentes.add(t.id));
+  };
+
+  for (const [k, linhas] of grupos) {
+    const cands = porAut.get(k) ?? [];
+    const candsVinc = porAutVinculadas.get(k) ?? [];
+    if (cands.length === 0 && candsVinc.length === 0) continue; // código sem venda Cielo: regra por atributos
+    linhas.forEach((s) => r.shiftsTratadas.add(s.id));
+    const doc = k.slice(k.indexOf("|") + 1);
+    const soma = linhas.reduce((x, l) => x + l.valor, 0);
     const descr = `DOC ${doc}: ${linhas.length} linha(s) somando ${reais(soma)}`;
-    if (candsVinc.length > 0 || gruposVinculados.has(chave)) {
-      decisoes.push({ chave, linhas, candidatos: relevantes, motivo: `${descr}; conflito com vínculo já gravado (venda Cielo ou linha do Shift com o mesmo código)` });
-    } else if (relevantes.length > 1) {
-      decisoes.push({ chave, linhas, candidatos: relevantes, motivo: `${descr}; ${relevantes.length} vendas Cielo com o mesmo código de autorização` });
-    } else if (compat.length === 0) {
-      decisoes.push({ chave, linhas, candidatos: relevantes, motivo: `${descr}; EC ${relevantes[0].estabelecimento} sem de-para confirmado para esta unidade` });
-    } else if (compat[0].valor !== soma) {
-      decisoes.push({ chave, linhas, candidatos: compat, motivo: `${descr} × venda Cielo de ${reais(compat[0].valor)} (diferença de ${reais(soma - compat[0].valor)})` });
-    } else {
-      decisoes.push({ chave, linhas, candidatos: compat, t: compat[0] });
+    if (candsVinc.length > 0 || codigosVinculados.has(k)) {
+      pendente(linhas, cands, `${descr}; conflito com vínculo já gravado (venda Cielo ou linha do Shift com o mesmo código)`, k);
+      continue;
     }
-  }
-
-  // Uma venda Cielo disputada por mais de um grupo vira pendência para todos eles.
-  const disputa = new Map<string, number>();
-  for (const d of decisoes) for (const t of d.candidatos) disputa.set(t.id, (disputa.get(t.id) ?? 0) + 1);
-  for (const d of decisoes) {
-    d.linhas.forEach((s) => r.shiftsTratadas.add(s.id));
-    if (d.t && disputa.get(d.t.id) === 1) {
-      const t = d.t;
-      const difs = [...new Set(d.linhas.flatMap((s) => diferencas(s, t)))];
-      const grupo = `doc:${t.id}`;
-      for (const s of d.linhas) {
-        r.propostas.push({
-          shift_id: s.id, transacao_id: t.id, status: difs.length ? "divergente" : "conciliada", criterio: CRITERIO_DOC, diferencas: difs,
-          grupo: d.linhas.length > 1 ? grupo : undefined,
-        });
+    if (cands.length > 1) {
+      pendente(linhas, cands, `${descr}; ${cands.length} vendas Cielo com o mesmo código de autorização e data`, k);
+      continue;
+    }
+    const t = cands[0];
+    // Grupos possíveis: todas as linhas do código e, se houver mais de uma unidade, as de cada unidade.
+    const porUnidade = new Map<string, VendaShift[]>();
+    for (const s of linhas) {
+      const u = unidadeComparavel(s.unidade);
+      porUnidade.set(u, [...(porUnidade.get(u) ?? []), s]);
+    }
+    const opcoes = porUnidade.size > 1 ? [linhas, ...porUnidade.values()] : [linhas];
+    const validos = opcoes.filter((g) => g.reduce((x, l) => x + l.valor, 0) === t.valor);
+    if (validos.length === 0) {
+      pendente(linhas, cands, `${descr} × venda Cielo de ${reais(t.valor)} (diferença de ${reais(soma - t.valor)})`, k);
+      continue;
+    }
+    if (validos.length > 1) {
+      pendente(linhas, cands, `${descr}; mais de um grupo de linhas fecha com a venda Cielo de ${reais(t.valor)}`, k);
+      continue;
+    }
+    const g = validos[0];
+    const fora = linhas.filter((s) => !g.includes(s));
+    if (fora.length > 0) {
+      // Linhas de outra unidade com o mesmo código: ficam para revisão; a venda já tem o seu grupo.
+      for (const s of fora) {
+        r.pendentes.push({ shift_id: s.id, candidatos: [t.id], grupo: `doc:${k}`,
+          motivo: `DOC ${doc}: a venda Cielo de ${reais(t.valor)} fecha com ${g.length} linha(s) de outra unidade; esta linha tem o mesmo código` });
       }
-      r.tUsadas.add(t.id);
-    } else {
-      const motivo = d.motivo ?? `a venda Cielo de ${reais(d.t!.valor)} também casa com outro grupo de linhas do Shift`;
-      for (const s of d.linhas) r.pendentes.push({ shift_id: s.id, candidatos: d.candidatos.map((t) => t.id), motivo, grupo: `doc:${d.chave}` });
-      d.candidatos.forEach((t) => r.tPendentes.add(t.id));
     }
+    const unidadesEc = unidadesDaTransacao(t, vinculos);
+    const difs = [...new Set(g.flatMap((s) => [
+      ...diferencas(s, t),
+      ...(unidadesEc.length > 0 && !unidadesEc.includes(unidadeComparavel(s.unidade))
+        ? [`unidade: ${s.unidade} fora do de-para confirmado do EC ${t.estabelecimento}`] : []),
+    ]))];
+    for (const s of g) {
+      r.propostas.push({
+        shift_id: s.id, transacao_id: t.id, status: difs.length ? "divergente" : "conciliada", criterio: CRITERIO_DOC, diferencas: difs,
+        grupo: g.length > 1 ? `doc:${t.id}` : undefined,
+      });
+    }
+    r.tUsadas.add(t.id);
   }
   return r;
 }

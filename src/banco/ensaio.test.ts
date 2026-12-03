@@ -18,7 +18,6 @@ import { gravarLeitura, type ClienteRpc } from "@/lib/importacao/gravacao";
 import { lerGrade } from "@/lib/importacao/arquivo";
 import { lerConteudo } from "@/lib/importacao/leitores";
 import { lerAmostra, temAmostras, temShiftDoc, temVendasHistorico } from "@/lib/importacao/amostrasReais";
-import { autorizacaoComparavel, docComparavel } from "@/lib/dominio/normalizacao";
 import { CRITERIO_DOC } from "@/lib/conciliacao/motor";
 import { FILTRO_PADRAO, resumirOcorrencias } from "@/lib/conciliacao/ocorrencias";
 import { FILTROS_VAZIOS, filtrarRecebimentos, type LancamentoFiltravel } from "@/lib/recebimentos/filtros";
@@ -524,7 +523,7 @@ describe("Numero DOC TED e vínculo agrupado (sintético)", () => {
     expect(g.data).toMatchObject({ gravados: 0 });
   });
 
-  it("confirmar e desfazer agem no grupo inteiro; sem o de-para, o código não vincula", async () => {
+  it("confirmar e desfazer agem no grupo inteiro; sem o de-para, o grupo volta pelos novos vínculos", async () => {
     const c = clienteComo(U.operador);
     const ids = await consulta<{ id: string }>(U.operador, "SELECT vinculo_id AS id FROM financeiro.conc_v_shift WHERE os LIKE '920-%' ORDER BY os");
     expect((await c.rpc("conc_confirmar_vinculo", { p_id: ids[0].id })).error).toBeNull();
@@ -538,14 +537,19 @@ describe("Numero DOC TED e vínculo agrupado (sintético)", () => {
     expect(desf[0].grupo_id).not.toBeNull();
     expect(desf[1].grupo_id).toBe(desf[0].grupo_id);
 
-    // Remove o de-para do EC fictício: o grupo desfeito não volta a vincular (EC sem de-para confirmado).
+    // Sem de-para do EC fictício, o grupo desfeito volta pelos "Novos vínculos" (o código não exige de-para):
+    // continua divergente pela bandeira e, gravado, não duplica nem mexe nos outros vínculos.
     for (const e of await consulta<{ id: string }>(U.operador, "SELECT id FROM financeiro.conc_estabelecimentos WHERE estabelecimento = $1", [EC])) {
       await c.rpc("conc_remover_estabelecimento", { p_id: e.id });
     }
+    const vinculosAntes = await contar("conc_vinculos");
     const { resultado, gravacao } = await conciliarNoBanco(U.operador);
-    expect(gravacao.gravados).toBe(0);
-    const id9201 = await idShift("920-1");
-    expect(resultado.pendentes.find((p) => p.shift_id === id9201)?.motivo).toMatch(/sem de-para confirmado/);
+    const [id9201, id9202] = [await idShift("920-1"), await idShift("920-2")];
+    expect(resultado.propostas.filter((p) => p.shift_id === id9201 || p.shift_id === id9202).map((p) => p.status)).toEqual(["divergente", "divergente"]);
+    expect(gravacao.gravados).toBe(2);
+    expect(await contar("conc_vinculos")).toBe(vinculosAntes + 2);
+    // Os pendentes (dois candidatos; soma diferente) seguem pendentes.
+    expect(resultado.pendentes.map((p) => p.shift_id)).toEqual(expect.arrayContaining([await idShift("930-1"), await idShift("940-1")]));
   });
 });
 
@@ -684,7 +688,7 @@ describe.skipIf(!temAmostras)("amostras reais no banco", () => {
     }
   });
 
-  it.skipIf(!temShiftDoc || !temVendasHistorico)("Shift 158710 (leiaute novo) sobre o lote antigo e cobertura pelo DOC com de-para HIPOTÉTICO", async () => {
+  it.skipIf(!temShiftDoc || !temVendasHistorico)("Shift 158710 (leiaute novo) sobre o lote antigo e cobertura pelo DOC sem de-para", async () => {
     const c = clienteComo(U.admin2);
     const doc = (await leitura("shiftDoc")) as Leitura<"shift_vendas">;
     expect(doc.erros).toEqual([]);
@@ -699,29 +703,9 @@ describe.skipIf(!temAmostras)("amostras reais no banco", () => {
     expect(await contar("conc_shift_vendas")).toBe(shiftAntes);
     expect(await consulta(U.leitor, "SELECT id, shift_id, transacao_id, status FROM financeiro.conc_vinculos ORDER BY id")).toEqual(vinculosAntes);
 
-    // Sem de-para (como em produção: o EC 3004441413 → Eldorado II segue pendente), o código não vincula nada.
+    // Sem de-para (como em produção: o de-para aguarda o Financeiro), pela regra do código.
     for (const e of await consulta<{ id: string }>(U.admin2, "SELECT id FROM financeiro.conc_estabelecimentos")) {
       await c.rpc("conc_remover_estabelecimento", { p_id: e.id });
-    }
-    const sem = await conciliarNoBanco(U.admin2);
-    expect(sem.gravacao.gravados).toBe(0);
-
-    // HIPÓTESE do ensaio: EC/máquina → unidade tirado das próprias coincidências de autorização (1 candidato).
-    // Só mede a cobertura; o de-para real precisa ser confirmado pelo Financeiro.
-    const shift = await consulta<{ unidade: string; modalidade: string; doc_ted: string | null; data_venda: string }>(U.leitor,
-      "SELECT unidade, modalidade, doc_ted, data_venda::text FROM financeiro.conc_shift_vendas WHERE data_venda = '2026-11-19' AND modalidade IN ('debito', 'credito')");
-    const trans = await consulta<{ estabelecimento: string; maquina: string; modalidade: string; autorizacao: string }>(U.leitor,
-      "SELECT estabelecimento, maquina, modalidade, autorizacao FROM financeiro.conc_cielo_transacoes WHERE data_venda = '2026-11-19' AND status_venda = 'Aprovada'");
-    const depara = new Set<string>();
-    for (const s of shift) {
-      const d = docComparavel(s.doc_ted);
-      if (!d) continue;
-      const cand = trans.filter((t) => t.modalidade === s.modalidade && autorizacaoComparavel(t.autorizacao) === d);
-      if (cand.length === 1) depara.add(JSON.stringify([cand[0].estabelecimento, cand[0].maquina, s.unidade]));
-    }
-    for (const k of depara) {
-      const [ec, maq, uni] = JSON.parse(k) as string[];
-      await c.rpc("conc_salvar_estabelecimento", { p_estabelecimento: ec, p_maquina: maq, p_unidade: uni, p_confirmado: true, p_observacao: "hipótese do ensaio" });
     }
     const { resultado, gravacao } = await conciliarNoBanco(U.admin2);
     const porDoc = resultado.propostas.filter((p) => p.criterio === CRITERIO_DOC);
@@ -733,17 +717,35 @@ describe.skipIf(!temAmostras)("amostras reais no banco", () => {
       motivos[m] = (motivos[m] ?? 0) + 1;
     }
     const cobertura = {
-      depara: depara.size, gravados: gravacao.gravados, linhasPorDoc: porDoc.length, vendasPorDoc: grupos.size,
+      gravados: gravacao.gravados, linhasPorDoc: porDoc.length, vendasPorDoc: grupos.size,
       agrupadas: [...grupos.values()].filter((n) => n > 1).length,
       conciliadas: porDoc.filter((p) => p.status === "conciliada").length, divergentes: porDoc.filter((p) => p.status === "divergente").length,
       outrasRegras: resultado.propostas.length - porDoc.length, pendentes: resultado.pendentes.length, motivos,
+      divergencias: porDoc.filter((p) => p.status === "divergente").flatMap((p) => p.diferencas.map((d) => d.split(":")[0])),
     };
     console.log("COBERTURA", JSON.stringify(cobertura));
     expect(gravacao.gravados).toBe(resultado.propostas.length);
-    // 95 linhas de cartão com DOC: 77 vinculadas pelo código a 69 vendas Cielo (7 vendas quitam 2 ou 3 linhas);
-    // 1 divergente (bandeira); 4 linhas com soma diferente da venda ficam pendentes.
-    expect(cobertura).toMatchObject({ linhasPorDoc: 77, vendasPorDoc: 69, agrupadas: 7, conciliadas: 76, divergentes: 1 });
-    expect(resultado.pendentes.filter((p) => /diferença de R\$/.test(p.motivo) && !p.motivo.startsWith("DOC 9000"))).toHaveLength(4);
+    // 95 linhas de cartão com DOC, sem nenhum de-para: 80 vinculadas pelo código a 71 vendas Cielo (8 vendas quitam
+    // 2 ou 3 linhas); 78 conciliadas e 2 divergentes; 2 linhas (um grupo) com soma diferente da venda ficam pendentes.
+    expect(cobertura).toMatchObject({ gravados: 80, linhasPorDoc: 80, vendasPorDoc: 71, agrupadas: 8, conciliadas: 78, divergentes: 2 });
+    expect(resultado.pendentes.filter((p) => /diferença de R\$/.test(p.motivo) && !p.motivo.startsWith("DOC 9000"))).toHaveLength(2);
+    // Depois de gravados ("Novos vínculos"), aparecem como conciliadas/divergentes na conc_v_shift.
+    const gravadas = new Map((await consulta<{ id: string; status_conciliacao: string; criterio: string }>(U.leitor,
+      "SELECT id, status_conciliacao, criterio FROM financeiro.conc_v_shift WHERE vinculo_id IS NOT NULL")).map((x) => [x.id, x]));
+    for (const p of porDoc) expect(gravadas.get(p.shift_id)).toMatchObject({ status_conciliacao: p.status, criterio: CRITERIO_DOC });
+
+    // Caso real conferido à mão, sem versionar os identificadores: CONCILIADOR_CASO_REAL="data|DOC|EC|centavos".
+    const caso = process.env.CONCILIADOR_CASO_REAL?.split("|");
+    if (caso) {
+      const [data, docReal, ec, centavos] = caso;
+      const linhaCaso = await consulta<{ status_conciliacao: string; criterio: string; estabelecimento: string; valor: string; valor_cielo: string }>(U.leitor,
+        "SELECT status_conciliacao, criterio, estabelecimento, valor::text, valor_cielo::text FROM financeiro.conc_v_shift WHERE data_venda = $1 AND doc_ted = $2", [data, docReal]);
+      console.log("CASO_REAL", JSON.stringify({ linhas: linhaCaso.length, ...linhaCaso[0], estabelecimento: linhaCaso[0]?.estabelecimento === ec ? "igual" : "DIFERENTE" }));
+      expect(linhaCaso).toEqual([expect.objectContaining({ status_conciliacao: "conciliada", criterio: CRITERIO_DOC, estabelecimento: ec })]);
+      expect(paraCentavos(linhaCaso[0].valor)).toBe(Number(centavos));
+      expect(paraCentavos(linhaCaso[0].valor_cielo)).toBe(Number(centavos));
+      expect(await consulta(U.leitor, "SELECT 1 FROM financeiro.conc_estabelecimentos WHERE estabelecimento = $1", [ec])).toEqual([]);
+    }
 
     // Baixa no ERP: a soma da liquidação por linha do Shift é a das transações (nada replicado).
     const [b] = await consulta<{ linhas: number; transacoes: number; soma_baixa: string; soma_transacoes: string }>(U.leitor,
