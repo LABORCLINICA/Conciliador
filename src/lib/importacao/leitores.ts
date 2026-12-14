@@ -102,6 +102,21 @@ function valorObrigatorio(c: Celula, rotulo: string, motivos: string[]): Centavo
   return null;
 }
 
+/**
+ * O Shift exporta valores abaixo de R$ 1,00 sem o zero da parte inteira: ",95" é R$ 0,95 e ",05"
+ * é R$ 0,05 (exportação de 01–11/12/2026). Só aqui o zero é completado; o
+ * resto (sinal, "R$", 1 ou 2 casas) continua a cargo do parser comum, e o que ele recusar
+ * mantém a mensagem com o texto original.
+ */
+function valorObrigatorioShift(c: Celula, motivos: string[]): Centavos | null {
+  if (typeof c === "string") {
+    const completo = textoDaCelula(c).replace(/^([^\d,]*),(?=\d{1,2}$)/, (_, antes: string) => `${antes}0,`);
+    const r = valorDaCelula(completo);
+    if (r.ok) return r.valor.centavos;
+  }
+  return valorObrigatorio(c, "Valor", motivos);
+}
+
 function linhaVazia(linha: Celula[]): boolean {
   return linha.every(celulaVazia);
 }
@@ -135,7 +150,7 @@ export function lerShift(grade: Grade, cab: Cabecalho): Leitura<"shift_vendas"> 
     const { cel, txt } = leitorDeLinha(linha, cab.colunas);
     const motivos: string[] = [];
     const data = dataObrigatoria(cel("DATA"), "Data", motivos);
-    const valor = valorObrigatorio(cel("VALOR"), "Valor", motivos);
+    const valor = valorObrigatorioShift(cel("VALOR"), motivos);
     const descricao = txt("DESCRICAO");
     const unidade = txt(colunaUnidade);
     const pagamento = txt("PAGAMENTO");

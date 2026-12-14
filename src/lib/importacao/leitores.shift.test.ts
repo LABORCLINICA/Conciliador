@@ -62,4 +62,39 @@ describe("leitor do Shift", () => {
     expect(antigo.registros.map((r) => r.chave)).toEqual(novo.registros.slice(0, 2).map((r) => r.chave));
     expect(antigo.avisos.join(" ")).not.toMatch(/DOC/);
   });
+
+  /** Uma linha do leiaute antigo por valor, todas iguais exceto o Valor. */
+  function comValores(valores: string[]) {
+    return [
+      "Data;Descrição;Uni. de coleta;Pagamento;Valor",
+      ...valores.map((v) => `04/12/2026;Recebimento da O.S.: 900-00001-01;UNIDADE A - CNES 0000001;DINHEIRO;${v}`),
+    ].join("\r\n");
+  }
+
+  it("valor sem a parte inteira: ',95' = 0,95 e ',05' = 0,05, com a mesma chave da forma completa", async () => {
+    const curto = await ler(comValores([",95", ",05"]));
+    const completo = await ler(comValores(["0,95", "0,05"]));
+    expect(curto.erros).toEqual([]);
+    expect(curto.registros.map((r) => r.valor)).toEqual([95, 5]);
+    expect(completo.registros.map((r) => r.valor)).toEqual([95, 5]);
+    expect(curto.registros.map((r) => r.chave)).toEqual(completo.registros.map((r) => r.chave));
+    // Também entre aspas (leiaute novo) e com sinal ou "R$", como o parser comum já aceita.
+    const variantes = await ler(comValores(['",95"', "-,95", "R$ ,05", ",5"]));
+    expect(variantes.erros).toEqual([]);
+    expect(variantes.registros.map((r) => r.valor)).toEqual([95, -95, 5, 50]);
+  });
+
+  it("formatos já aceitos continuam iguais e vazios ou malformados continuam recusados", async () => {
+    const aceitos = await ler(comValores(["1.234,56", "1234,5", "300", "0,95", "R$ 10,00"]));
+    expect(aceitos.erros).toEqual([]);
+    expect(aceitos.registros.map((r) => r.valor)).toEqual([123456, 123450, 30000, 95, 1000]);
+
+    const recusados = [",", ",955", ",,95", "1,95,", "x,95", ".95", "0.95", ",9a", ", 95", "--,95"];
+    const l = await ler(comValores([...recusados, ""]));
+    expect(l.registros).toEqual([]);
+    expect(l.erros.map((e) => e.motivo)).toEqual([
+      ...recusados.map((v) => `Valor: valor inválido: "${v}"`),
+      "Valor: sem valor",
+    ]);
+  });
 });
